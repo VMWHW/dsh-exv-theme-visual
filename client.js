@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
        基座「其他 / 开场动画」关掉时仍然不接管；单击 / 按键 / 页面隐藏 / 16s 兜底收场。 */
     const CFG_KEY = 'dsh-exv-visual.config.v1';
     /* 在跑哪一版：Console 里敲 __DSH_EXV_VISUAL_BUILD__ 就能看到；调试缓存问题时靠它。 */
-    window.__DSH_EXV_VISUAL_BUILD__ = "2026-11-22T11:39:46.509Z";
+    window.__DSH_EXV_VISUAL_BUILD__ = "2026-11-28T15:12:37.644Z";
     const LEGACY_BOOT_KEY = 'dsh-exv-visual-boot';
     /* 开场动画渲染档位（2.6.1 起可选 2K / 4K）：渲染画布固定 16:9，
        显示时用 CSS contain 缩到窗口大小。4K = 3840×2160。 */
@@ -249,7 +249,37 @@ window.__ModuleLoader__.load({
         ctx.fillRect(cx - half * 0.7, cy + bar, half * 1.4, 1);
       });
     };
-    const fxState = { sig: '', armed: false, armTimer: 0, raf: 0, scanTimer: 0, lastDraw: 0, bootTimer: 0, observer: null, sweepTimer: 0, targets: [] };
+    const fxState = { sig: '', armed: false, armDone: false, armTimer: 0, raf: 0, scanTimer: 0, lastDraw: 0, bootTimer: 0, observer: null, sweepTimer: 0, targets: [] };
+    /* 防黑屏绊线（色差专用）：滤镜挂上整页时在 localStorage 留一个「已武装」标记，
+       收到任何输入就撤；下次开机如果标记还在，说明上次挂着滤镜时界面没响应过，
+       只把色差熄掉（fxReverted）。
+       2026-11-28 修复「色差重启就掉」：以前只在鼠标 / 键盘动过时撤标记，
+       而用原生标题栏 ×、托盘退出、任务管理器结束进程时都收不到 DOM 事件，
+       标记就留到下次开机 → 每次重启都把灯灭掉（实测 fx.reverted.v1 被写过多次）。
+       现在：① 每次页面加载只武装一次，看门狗重放 applyEffects 不再重新武装；
+              ② 页面正常卸载（pagehide / beforeunload）、窗口重新可见、或超过 90s 都撤标记；
+              ③ 回退只熄色差，不再清空其它五盏灯。 */
+    const fxDisarm = () => {
+      try { window.localStorage.removeItem(FX_ARM_KEY); } catch (error) { /* ignore */ }
+      fxState.armed = false;
+      window.clearTimeout(fxState.armTimer);
+      fxState.armTimer = 0;
+      ['pointerdown', 'pointermove', 'wheel', 'keydown'].forEach((type) => {
+        try { window.removeEventListener(type, fxDisarm, true); } catch (error) { /* ignore */ }
+      });
+    };
+    const fxArm = () => {
+      if (fxState.armed || fxState.armDone) return;
+      fxState.armed = true;
+      fxState.armDone = true;
+      try { window.localStorage.setItem(FX_ARM_KEY, String(Date.now())); } catch (error) { /* ignore */ }
+      /* 鼠标一动 / 敲一下 / 滚一下就算「界面还能用」，立刻撤掉标记；
+         整屏黑掉时这些事件不会带来可用的界面，标记留到下次启动做回退。 */
+      ['pointerdown', 'pointermove', 'wheel', 'keydown'].forEach((type) => {
+        try { window.addEventListener(type, fxDisarm, true); } catch (error) { /* ignore */ }
+      });
+      fxState.armTimer = window.setTimeout(fxDisarm, 90000);
+    };
     /* 排障用：最近 60 次后效重建都留一条记录（Console: __DSH_EXV_FX_LOG__）。
        另外这几行只记状态，不参与逻辑。 */
     const fxLog = (entry) => {
@@ -408,33 +438,12 @@ window.__ModuleLoader__.load({
         if (!filterOn) {
           if (defs && defs.parentNode) defs.parentNode.removeChild(defs);
           fxApplyFilter(false);
-          if (fxState.armed) {
-            window.clearTimeout(fxState.armTimer);
-            try { window.localStorage.removeItem(FX_ARM_KEY); } catch (error) { /* ignore */ }
-            fxState.armed = false;
-          }
+          if (fxState.armed) fxDisarm();
         } else {
           /* 滤镜定义由 fxEnsureDefs 统一保证存在；它自己会补建、只写一次 markup */
           fxEnsureDefs();
           fxApplyFilter(true);
-          if (!fxState.armed) {
-            fxState.armed = true;
-            try { window.localStorage.setItem(FX_ARM_KEY, String(Date.now())); } catch (error) { /* ignore */ }
-            const release = () => {
-              try { window.localStorage.removeItem(FX_ARM_KEY); } catch (error) { /* ignore */ }
-              fxState.armed = false;
-              window.clearTimeout(fxState.armTimer);
-              ['pointerdown', 'pointermove', 'wheel', 'keydown'].forEach((type) => {
-                window.removeEventListener(type, release, true);
-              });
-            };
-            /* 鼠标一动 / 敲一下 / 滚一下就算「界面还能用」，立刻撤掉标记；
-               整屏黑掉时这些事件不会带来可用的界面，标记留到下次启动做回退。 */
-            ['pointerdown', 'pointermove', 'wheel', 'keydown'].forEach((type) => {
-              window.addEventListener(type, release, true);
-            });
-            fxState.armTimer = window.setTimeout(release, 90000);
-          }
+          fxArm();
         }
 
         /* 3) 暗角：只盖在 #dsh-parallax 这一层 */
@@ -510,14 +519,17 @@ window.__ModuleLoader__.load({
         fxLog({ t: Date.now(), ok: false, stage, effects: (list || []).join('+') || '(none)', message: String((error && error.message) || error) });
       }
     };
-    /* 启动时的安全回退：上次开滤镜后没画出来 → 熄灭全部效果灯 */
+    /* 启动时的安全回退：上次开色差后界面没响应过 → 只熄色差，其它灯保持不动。
+       2026-11-28：以前把六盏灯一起清空；武装标记本来就是色差专用的，回退也只该动色差，
+       否则一次误判就把使用者辛苦配好的整灯组合抹掉（vv 报的「色差重启就掉」）。 */
     const fxReverted = () => {
       try {
         if (!window.localStorage.getItem(FX_ARM_KEY)) return false;
         window.localStorage.removeItem(FX_ARM_KEY);
         const cfg = readConfig();
-        if (Array.isArray(cfg.effects) && cfg.effects.length) {
-          writeConfig(Object.assign(cfg, { effects: [] }));
+        const list = Array.isArray(cfg.effects) ? cfg.effects : [];
+        if (list.indexOf('chroma') >= 0) {
+          writeConfig(Object.assign(cfg, { effects: list.filter((id) => id !== 'chroma') }));
           window.localStorage.setItem(FX_REVERT_KEY, String(Date.now()));
           return true;
         }
@@ -675,6 +687,16 @@ window.__ModuleLoader__.load({
     } else {
       applyEffects();
     }
+    /* 页面正常卸载 = 界面显然是活的，撤掉绊线标记；只有渲染进程挂掉、页面没走卸载，
+       标记才会留到下次开机做回退。窗口重新可见（最小化后又回来）同样算「还活着」。 */
+    const fxDisarmQuiet = () => { try { if (fxState.armed) fxDisarm(); } catch (error) { /* ignore */ } };
+    try {
+      window.addEventListener('pagehide', fxDisarmQuiet);
+      window.addEventListener('beforeunload', fxDisarmQuiet);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') fxDisarmQuiet();
+      });
+    } catch (error) { /* ignore */ }
 
     /* 2.6.2 守卫：每 1.5 秒拿配置和 DOM 对一次账。
        起因：出现过「灯关了、画面还开着」——某一次 applyEffects 没走完（异常或重复实例），
@@ -747,7 +769,7 @@ window.__ModuleLoader__.load({
           { type: 'segmented', key: 'chromaLevel', label: '色差强度', options: [{ id: 'soft', label: '弱' }, { id: 'std', label: '标准' }, { id: 'strong', label: '强' }] },
           { type: 'hint', text: '毛玻璃会被视差后效禁用,如欲恢复请禁用视差后效.' },
           fxWasReverted
-            ? { type: 'hint', text: '上次开机时全窗口后效没能正常渲染，已经自动把六盏灯全部熄灭（防黑屏）。确认没问题可以再逐盏打开。' }
+            ? { type: 'hint', text: '上次开机时色差没能正常渲染，已经自动把色差熄掉（其它灯没动，防黑屏）。确认没问题可以把色差重新打开。' }
             : null,
         ].filter(Boolean),
       }, {
@@ -1623,26 +1645,34 @@ resize();
           editor.focus();
         } catch (error) { /* ignore */ }
       };
-      /* 2.7.0：和基座同一套兜底——收场后 10 秒内第一次点输入框时再补修一次输入法上下文。 */
+      /* 2.7.0：和基座同一套兜底——收场后每次点输入框都补修一次（最多 3 次），
+         收到 compositionstart 就停。2026-11-28：只盯 10 秒太短，开机后隔一会儿
+         才点输入框的人修不到（「重启后一段时间内打不了中文」）。 */
       const scheduleComposerImeRepair = () => {
         try { refreshComposerIme(); } catch (error) { /* ignore */ }
+        let attempts = 0;
         let done = false;
+        let timer = 0;
+        const stop = () => {
+          if (done) return;
+          done = true;
+          try { window.removeEventListener('focusin', onFocus, true); } catch (error) { /* ignore */ }
+          try { window.removeEventListener('compositionstart', stop, true); } catch (error) { /* ignore */ }
+          window.clearTimeout(timer);
+        };
         const onFocus = (event) => {
           if (done) return;
           try {
             const card = document.querySelector('[data-dsh-composer]') || document.querySelector('[data-composer-card]');
             if (!event.target || !card || !card.contains(event.target)) return;
           } catch (error) { return; }
-          done = true;
-          window.removeEventListener('focusin', onFocus, true);
+          attempts += 1;
           window.setTimeout(() => { try { refreshComposerIme(); } catch (error) { /* ignore */ } }, 0);
+          if (attempts >= 3) stop();
         };
         window.addEventListener('focusin', onFocus, true);
-        window.setTimeout(() => {
-          if (done) return;
-          done = true;
-          try { window.removeEventListener('focusin', onFocus, true); } catch (error) { /* ignore */ }
-        }, 10000);
+        window.addEventListener('compositionstart', stop, true);
+        timer = window.setTimeout(stop, 5 * 60 * 1000);
       };
       const close = () => {
         if (closed) return;

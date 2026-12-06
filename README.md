@@ -1,37 +1,46 @@
 # dsh-exv-theme-visual
-<img width="2560" height="1399" alt="image" src="https://github.com/user-attachments/assets/e800d73c-05d9-41d8-beaf-ffdc3608654b" />
 
-1.0.0 起不再限制体积与性能——这个包就是为了给机器性能足够强劲的用户提供高分辨率和极致显示效果准备的。增强包完全免费，**且完全为自愿可选安装。**
+EXV 主题的可选**视觉**增强包。命名规则：视觉增强用 `-visual`，功能增强用 `-function`。
+
+1.0.0 起不再限制体积与性能——这个包就是给「显卡有富余」的机器准备的。
 
 ## 现在有什么
-- **实时渲染开场动画（2K / 4K 可选）**：即时演算，2K/4K，按 16:9 缩放铺进窗口。
-<img width="1113" height="618" alt="image" src="https://github.com/user-attachments/assets/11b492b9-78a8-4462-8807-73b1cf30ec38" />
 
+- **实时渲染开场动画（2K / 4K 可选）**：不播视频，每一帧现算；2K = 2560×1440、4K = 3840×2160，按 16:9 缩放铺进窗口。接管基座的开场动画（基座「其他 / 开场动画」关掉时本包不接管）。
 - **无极调色**：色相 / 饱和度 / 明度三根滑条算出主色写回 `theme.accent`，接管基座那 6 张色卡；和基座一样，重启 DSH 后生效。
-- **全局后效**：色差 / 溢光 / 颗粒 / CRT / 光晕 / 暗角，作用范围是整个窗口（含文字）。
-<img width="762" height="459" alt="image" src="https://github.com/user-attachments/assets/9bcf4bed-f8bf-45ed-a35b-5e45954f8a48" />
+- **六盏整窗后效灯（设置页里叫「全局特效」）**：色差 / 溢光 / 颗粒 / CRT / 光晕 / 暗角，按这个固定顺序叠加。
+  - 色差：整窗 RGB 通道拆分，R 右移、G 不动、B 左移；分两档位移——背景层位移大、界面层位移小，小字不会被推出红色通道变成纯青。强度分「弱 / 标准 / 强」三档。
+  - **色差位移模式**：「整页」是全屏一条静态色差；「镜头感」让位移距离按横向坐标变化——中间 40%~60% 不色差、越靠两侧越强，做出镜头纵深（多层显存/合成开销只多一遍取样，不掉帧）。
+  - **独立色差管理**：背景图 / 格阵 / 代码雨 / 主人物 / LOGO 各一盏灯，每盏只拆对应那层，界面保持锐利；和整页色差互斥，开整页时自动收起、关掉后恢复。
+  - 光晕：**整屏像素级「脏玻璃」**——只挑高光沿水平方向拉成亮带，文字、细线、大块面板会被剔除，正文区域整块不参与；铭牌四角与「实心」状态另有加餐光。
+- **超高清背景卡 + 本地背景**：六张 Battlefield 3 原图（3840 宽，未裁切）按「相机」模型缩放平移；也可以导入自己的图（替换式、只留一张），本地图支持五档对齐方式与居中模式的大小位置。
+- **出厂预设**：三条带调色与后效的增强包预设（大毁灭者 / 压制,转移,突进 / 超高机动火力组），注入基座的预设列表，带「视觉+」角标。
+- **安全回退**：整页后效有黑屏风险，所以开色差时会写一个 armed 标记，只有在「界面还能操作」时撤销；下次启动若发现上次没画出来，只熄色差并给一行提示。
 
-- **4K 超高清背景**：目前有六张 Battlefield 3 超高清原画渲染官方CG，按文件夹归类。
-<img width="787" height="650" alt="image" src="https://github.com/user-attachments/assets/0c0bcbb3-c663-43f8-bf79-d473553704c1" />
-
-- **出厂预设**：三条带调色与后效的增强包预设（大毁灭者 / 压制,转移,突进 / 超高机动火力组），注入基座的预设列表（文件夹「增强包」），带「视觉+」角标；应用时自动打开无极调色。**需要本体 2.8.0 及以上**。
-- **安全回退**：整页后效有黑屏风险，所以下次启动若发现上次没画出来，自动熄灭全部效果灯并给一行提示。
+配置存在 `localStorage['dsh-exv-visual.config.v1']`。
 
 ## 版本要求
-**本增强包需要本体 `dsh-exv-theme` 2.7.0 及以上。** 更早的本体没有后效灯所需的设置行类型，「后效」页只会显示强度与提示、看不到六盏灯。
+
+**2.0.0 需要本体 `dsh-exv-theme` 3.0.0-beta 及以上。** 更早的本体没有本版用到的设置行「即时」标记、草稿归一钩子与新的输入框铭牌。
+
 本体安装 / 升级：`dsh plugin --profile desktop add dsh-exv-theme`。
 
 ## 安装
+
 - 客户端「插件 → 添加插件」填 `dsh-exv-theme-visual`，或命令行 `dsh plugin --profile desktop add dsh-exv-theme-visual`；
 - 也可以装本体 Release 里的单文件安装器（Setup.exe），勾上「视觉增强包」。
+- 安卓（[DSH Go](https://github.com/ccch1mneyyy/dsh-Go)）：主题属于 Cordis bundle、装在 profile 里，用客户端的「从本地导入」选 `npm pack` 打出来的 `.tgz`，或 `dsh plugin --profile web add dsh-exv-theme-visual@2.0.0`；**装完要重启引擎**，热更新不生效。
 
 ## 素材与许可
-遵循MIT协议。Battlefield 3 的背景10K超高清原图版权归 EA / DICE 所有，**不在 MIT 范围内**，也不进这个仓库——仓库里只有打包产物里内嵌的 4K 压缩版（3840 宽）。细节见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+代码是 MIT。Battlefield 3 的背景原图版权归 EA / DICE 所有，**不在 MIT 范围内**，也不进这个仓库——仓库里只有打包产物里内嵌的 4K 阉割版（3840 宽）。细节见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 构建
+
 `client.js` 由本机脚本 `_work/_visual-client.cjs` 生成：它从基座 `cyan-theme/client.js` 里抽出开场动画的同一份代码与数据，再叠加后效层、调色、背景与预设注册。**不要手改这个 10MB 的产物**，改生成器再重跑。
 
 ## 联系
+
 - GitHub：VMWHW
 - QQ：2205206455
 - QQ 频道：extervention — https://pd.qq.com/s/1mqvuu5pl

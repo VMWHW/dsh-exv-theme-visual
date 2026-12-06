@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
        基座「其他 / 开场动画」关掉时仍然不接管；单击 / 按键 / 页面隐藏 / 16s 兜底收场。 */
     const CFG_KEY = 'dsh-exv-visual.config.v1';
     /* 在跑哪一版：Console 里敲 __DSH_EXV_VISUAL_BUILD__ 就能看到；调试缓存问题时靠它。 */
-    window.__DSH_EXV_VISUAL_BUILD__ = "2026-11-28T15:12:37.644Z";
+    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-05T15:55:12.305Z";
     const LEGACY_BOOT_KEY = 'dsh-exv-visual-boot';
     /* 开场动画渲染档位（2.6.1 起可选 2K / 4K）：渲染画布固定 16:9，
        显示时用 CSS contain 缩到窗口大小。4K = 3840×2160。 */
@@ -15,7 +15,32 @@ window.__ModuleLoader__.load({
     const bootRenderWidth = () => BOOT_RES[readConfig().bootRes] || BOOT_RES['2k'];
 
     const FX_KNOWN = ['chroma', 'edge', 'grain', 'crt', 'halo', 'vignette'];
-    const defaultConfig = () => ({ version: 1, boot: true, bootRes: '2k', effects: [], chromaLevel: 'std', palette: false, hue: 180, sat: 100, light: 50, background: 'none', backgroundSize: 100, backgroundX: 0, backgroundY: 0 });
+    /* 独立色差管理的五盏灯（背景图 / 格阵 / 代码雨 / 主人物 / LOGO） */
+    const BG_CHROMA_IDS = ['bg', 'grid', 'rain', 'live2d', 'logos'];
+    const defaultConfig = () => ({ version: 1, boot: true, bootRes: '2k', effects: [], chromaLevel: 'std', chromaMode: 'page', bgChroma: [], bgChromaHold: [], palette: false, hue: 180, sat: 100, light: 50, background: 'none', backgroundFit: 'cover', backgroundSize: 100, backgroundX: 0, backgroundY: 0, localBg: '' });
+    /* 防冲：整页色差（effects 里的 chroma）和「独立色差管理」是两组互斥的模式，
+       而且互斥要**在配置层**成立，不能只靠渲染时让位：
+       - 关掉整页色差时，把暂存的那组独立色差放回来（不打断使用者原来的配置）；
+       - 打开整页色差时，把独立那组收进 bgChromaHold，灯立刻灭、并在设置页显示「暂不生效」。
+       这个函数是纯函数、幂等，读配置 / 写配置 / 草稿 normalize 三处都走它。 */
+    const interlockChroma = (values) => {
+      const out = Object.assign({}, values);
+      if (out.bgChroma === true) out.bgChroma = ['bg'];
+      out.bgChroma = (Array.isArray(out.bgChroma) ? out.bgChroma : []).filter((id) => BG_CHROMA_IDS.indexOf(id) >= 0);
+      out.bgChromaHold = (Array.isArray(out.bgChromaHold) ? out.bgChromaHold : []).filter((id) => BG_CHROMA_IDS.indexOf(id) >= 0);
+      out.effects = Array.isArray(out.effects) ? out.effects : [];
+      const globalOn = out.effects.indexOf('chroma') >= 0;
+      if (globalOn) {
+        if (out.bgChroma.length) {
+          out.bgChromaHold = out.bgChroma.slice();
+          out.bgChroma = [];
+        }
+      } else if (!out.bgChroma.length && out.bgChromaHold.length) {
+        out.bgChroma = out.bgChromaHold.slice();
+        out.bgChromaHold = [];
+      }
+      return out;
+    };
     const readConfig = () => {
       try {
         const raw = window.localStorage.getItem(CFG_KEY);
@@ -23,12 +48,20 @@ window.__ModuleLoader__.load({
           const stored = JSON.parse(raw);
           if (stored && typeof stored === 'object') {
             const merged = Object.assign(defaultConfig(), stored);
+            /* 旧版 bgChroma 是布尔开关；现在拆成分图层灯（数组）。 */
+            if (merged.bgChroma === true) merged.bgChroma = ['bg'];
+            if (!Array.isArray(merged.bgChroma)) merged.bgChroma = [];
+            merged.bgChroma = merged.bgChroma.filter((id) => ['bg', 'grid', 'rain', 'live2d', 'logos'].indexOf(id) >= 0);
             if (Array.isArray(merged.effects)) {
               merged.effects = merged.effects
                 .map((id) => (id === 'bloom' ? 'edge' : id))
                 .filter((id) => FX_KNOWN.indexOf(id) >= 0);
             }
-            return merged;
+            /* 对齐方式（3.0beta）：非法值回落 cover（老的相机模型配置没这个字段，也是 cover） */
+            if (['cover', 'contain', 'fill', 'tile', 'center'].indexOf(merged.backgroundFit) < 0) merged.backgroundFit = 'cover';
+            /* 色差模式（第36棒）：page = 整屏一条静态色差；lens = 中间不色差、两侧满色差的镜头感 */
+            if (merged.chromaMode !== 'lens') merged.chromaMode = 'page';
+            return interlockChroma(merged);
           }
         }
       } catch (error) { /* ignore */ }
@@ -62,7 +95,13 @@ window.__ModuleLoader__.load({
     const FX_REVERT_KEY = 'dsh-exv-visual.fx.reverted.v1';
     const FX_ORDER = ['chroma', 'edge', 'grain', 'crt', 'halo', 'vignette'];
     const FX_MIN_GLOW_AREA = 300;
+    /* 光晕的目标集合（第33棒·第三版，vv 的口径）：
+       普通元素只吃一层很柔的「镜头光」（低透明度、宽衰减、没有硬核）；
+       真正的「光源」——数码管组 / 实心主色按钮 / 亮着的状态灯 / 指针刻度——额外吃一层强炫光，
+       配方照壁纸里给 VV 手电筒做的镜头光。铭牌不再单独画边光（那一版观感不好，已撤）。 */
     const FX_SEL = 'button, [role="button"], [data-active], [data-on], [class*="dsh-"], [class*="bubble"], [class*="thumb"], [class*="badge"], [class*="card"], [class*="panel"], [data-dsh-composer]';
+    const FX_BUDGET = 3600;
+    const FX_MAX_TARGETS = 40;
     const FX_LAYERS = [
       {
         id: 'dsh-fx-edge',
@@ -100,6 +139,41 @@ window.__ModuleLoader__.load({
       strong: { ui: 2.2, bg: 4.8 },
     };
     const fxChromaOffset = () => CHROMA_OFFSET[readConfig().chromaLevel] || CHROMA_OFFSET.std;
+    /* 第36棒（vv 2026-12-05）：可选「动态位移距离（镜头感）」模式。
+       要的观感：同一屏里中间几乎没色差、越靠两侧色差越强 —— 3D 游戏那种镜头纵深。
+       老路（第 37 节）是 feDisplacementMap + 位移渐变图：效果对，但逐像素每帧全量重算，
+       2K/4K 掉到个位数帧率，已回退，这次不再走那条。
+       新路仍是「静态色差」：一条常数位移；位置的差别由**一层带横向遮罩的全屏 backdrop 层**做。
+       遮罩中间透明 = 这一块不叠色差（原图照常），两侧实心 = 100% 叠上去，中间是渐变过渡，
+       于是「位移距离」随 x 变化，而滤镜本身没有任何逐像素重算。
+       代价：多一遍全屏 backdrop 采样（和光晕那层同一类），所以做成可选、默认仍是整页。 */
+    const FX_FILTER_LENS = 'dsh-visual-fx-lens';
+    const FX_LENS_ID = 'dsh-exv-chroma-lens';
+    /* 横向遮罩：40%~60% 完全透明（「中间」整块不色差），8% / 92% 处起满色差，中间是渐变过渡。
+       想收窄 / 放宽中间那块，改这四个百分比即可（第36棒：一开始 46~54 太窄，中间只有 8% 干净）。 */
+    const FX_LENS_MASK = 'linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 8%, rgba(0,0,0,0) 40%, rgba(0,0,0,0) 60%, rgba(0,0,0,1) 92%, rgba(0,0,0,1) 100%)';
+    const fxLensOn = () => {
+      let el = document.getElementById(FX_LENS_ID);
+      if (!el) {
+        el = document.createElement('div');
+        el.id = FX_LENS_ID;
+        el.setAttribute('data-dsh-exv-fx', '');
+        (document.body || document.documentElement).appendChild(el);
+      }
+      const ref = 'url(#' + FX_FILTER_LENS + ')';
+      const css = 'position:fixed;inset:0;pointer-events:none;z-index:2147482899;'
+        + 'backdrop-filter:' + ref + ';-webkit-backdrop-filter:' + ref + ';'
+        + '-webkit-mask-image:' + FX_LENS_MASK + ';-webkit-mask-size:100% 100%;'
+        + 'mask-image:' + FX_LENS_MASK + ';mask-size:100% 100%;';
+      if (el.style.cssText !== css) el.style.cssText = css;
+      return el;
+    };
+    const fxLensOff = () => {
+      try {
+        const el = document.getElementById(FX_LENS_ID);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      } catch (error) { /* ignore */ }
+    };
     const fxFilterMarkup = (id, d) => {
       const parts = [
         '<feColorMatrix in="SourceGraphic" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="fxR"/>',
@@ -116,6 +190,7 @@ window.__ModuleLoader__.load({
     };
     const FX_FILTER_UI = 'dsh-visual-fx-ui';
     const FX_FILTER_BG = 'dsh-visual-fx-bg';
+    const FX_FILTER_BGONLY = 'dsh-visual-fx-bgonly';
     const fxAccentRgb = () => {
       try {
         const value = getComputedStyle(document.documentElement).getPropertyValue('--dsh-accent').trim();
@@ -124,7 +199,9 @@ window.__ModuleLoader__.load({
       } catch (error) { return { hex: '#00FFF0', r: 0, g: 255, b: 240 }; }
     };
     const fxParseColor = (text) => {
-      const m = String(text || '').match(/rgba?(([^)]+))/);
+      /* 注意：这是在模板字符串里生成的代码，正则里的反斜杠会被吃掉，
+         所以这里不用 ( ) 转义，直接写 [(] [)]。 */
+      const m = String(text || '').match(/rgba?[(]([^)]+)[)]/);
       if (!m) return null;
       const parts = m[1].split(',').map((v) => parseFloat(v));
       if (parts.length < 3 || parts.some((v) => Number.isNaN(v))) return null;
@@ -132,122 +209,707 @@ window.__ModuleLoader__.load({
     };
     const fxNear = (c, a, tol) => Boolean(c)
       && Math.abs(c.r - a.r) <= tol && Math.abs(c.g - a.g) <= tol && Math.abs(c.b - a.b) <= tol;
-    /* 光晕目标：带原生泛光（box-shadow）或主色外框的控件；输入框焦点时加权 */
-    const fxGlowNodes = [];
-    const fxIsComposerFocused = () => {
-      try {
-        const el = document.activeElement;
-        if (!el) return false;
-        return Boolean(el.closest && el.closest('[data-dsh-composer], [data-composer-card]'));
-      } catch (error) { return false; }
-    };
-    const fxScan = () => {
+    /* 光晕 = 一块「脏玻璃」的像素滤镜（第33棒·第四版，vv 的描述）：
+       冬天用带污渍的热毛巾横向擦过车窗，干了以后玻璃上残留的透明污渍厚度不均，
+       晚上的路灯光被拉成一条横向亮带。这是**像素级**的光学现象，不是给控件加装饰：
+       - 把画面里「亮」的像素挑出来（阈值），只在水平方向大幅模糊（拉丝），再和原图 screen 叠加 ——
+         光源本身不会被盖住，也不会出现光斑；
+       - 正文要看清，所以整层用一个带矩形洞的遮罩盖上去：正文那一块不参与滤镜；
+       - 全屏一层 backdrop-filter，不碰任何控件。
+       性能：SVG 模糊按面积算钱，慢机器会自动降级（半径减半）再不行就关掉。 */
+    const FX_FLARE_LAYER_ID = 'dsh-exv-flare-layer';
+    const FX_FLARE_DEFS_ID = 'dsh-exv-flare-defs';
+    const FX_FLARE_FILTER_ID = 'dsh-exv-flare-filter';
+    const fxFlare = { layer: null, defs: null, sigma: 52, maskKey: '', islands: [], timer: 0, guard: 0, degraded: 0, on: false, cornerStats: null };
+    /* 滤镜定义（第33棒·第五版，可读性版）：
+       亮度 → 阈值（只留高光）→ 形态学腐蚀（把 1~2px 的细笔画：文字、1px 描边、细直线整条剔掉）
+       → 大面积梯度压制（整片糊开后还亮的说明是大块，权重压低）→ 水平拉丝 → 按主色染色 → screen 叠回。
+       这样只有「点状 / 小块的亮源」才会拉出长丝，大按钮、长直线、文字都不会糊成一片白。 */
+    const fxFlareNeedDefs = () => {
       const accent = fxAccentRgb();
-      const focused = fxIsComposerFocused();
-      const glows = [];
-      let nodes = [];
-      try { nodes = Array.prototype.slice.call(document.querySelectorAll(FX_SEL)).slice(0, 1500); } catch (error) { nodes = []; }
-      nodes.forEach((el) => {
-        try {
-          if (el.hasAttribute('data-dsh-exv-boot')) return;
-          const r = el.getBoundingClientRect();
-          if (r.width < 4 || r.height < 4) return;
-          const area = r.width * r.height;
-          if (area < FX_MIN_GLOW_AREA) return;
-          if (r.bottom < -600 || r.top > window.innerHeight + 600) return;
-          const cs = getComputedStyle(el);
-          const shadow = cs.boxShadow;
-          let weight = 0;
-          if (shadow && shadow !== 'none') weight = 1;
-          if (!weight) {
-            /* 控件外框：任意宽度的主色描边也算「会照亮网格」的一类 */
-            const bc = fxParseColor(cs.borderTopColor || cs.borderBottomColor);
-            const bw = parseFloat(cs.borderTopWidth) || parseFloat(cs.borderBottomWidth) || 0;
-            if (bw > 0 && fxNear(bc, accent, 46) && bc.a >= 0.3 && area >= 800) weight = 0.8;
-          }
-          if (weight && focused && el.matches('[data-dsh-composer], [data-composer-card], [data-dsh-composer] *')) weight *= 2.4;
-          if (weight) {
-            /* 框类型：靠描边发亮、内部基本透明、面积较大的容器（输入框、面板、窗口）——
-               光晕只贴在它的上下边框上，不从中间横穿。 */
-            const bgc = fxParseColor(cs.backgroundColor);
-            const seeThrough = !bgc || bgc.a < 0.25;
-            const framed = seeThrough && area >= 20000;
-            glows.push({ el, weight, framed });
-          }
-        } catch (error) { /* 单个元素失败跳过 */ }
-      });
-      fxGlowNodes.length = 0;
-      glows.forEach((entry) => fxGlowNodes.push(entry));
+      let defs = document.getElementById(FX_FLARE_DEFS_ID);
+      if (defs
+        && defs.getAttribute('data-sigma') === String(fxFlare.sigma)
+        && defs.getAttribute('data-accent') === accent.hex) return defs;
+      if (defs && defs.parentNode) defs.parentNode.removeChild(defs);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.id = FX_FLARE_DEFS_ID;
+      svg.setAttribute('data-dsh-exv-fx', '');
+      svg.setAttribute('data-sigma', String(fxFlare.sigma));
+      svg.setAttribute('data-accent', accent.hex);
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.cssText = 'position:absolute;left:-9999px;top:0;width:0;height:0;overflow:hidden';
+      const sigma = fxFlare.sigma;
+      const sigmaBulk = Math.round(sigma * 2.2);
+      svg.innerHTML = '<filter id="' + FX_FLARE_FILTER_ID + '" x="-2%" y="-2%" width="104%" height="104%" color-interpolation-filters="sRGB">'
+        + '<feColorMatrix in="SourceGraphic" type="matrix" result="lum"'
+        + ' values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0.30 0.59 0.11 0 0"/>'
+        + '<feComponentTransfer in="lum" result="hot"><feFuncA type="linear" slope="6" intercept="-3.0"/></feComponentTransfer>'
+        + '<feMorphology in="hot" operator="erode" radius="2" result="slim"/>'
+        + '<feGaussianBlur in="slim" stdDeviation="2.5" result="soft"/>'
+        + '<feGaussianBlur in="soft" stdDeviation="30" result="bulk"/>'
+        + '<feComponentTransfer in="bulk" result="wPoint"><feFuncA type="table" tableValues="1 0.95 0.8 0.55 0.3"/></feComponentTransfer>'
+        + '<feComponentTransfer in="bulk" result="wBulk"><feFuncA type="table" tableValues="0 0.05 0.2 0.45 0.7"/></feComponentTransfer>'
+        + '<feComposite in="soft" in2="wPoint" operator="arithmetic" k1="1" result="hotPoint"/>'
+        + '<feComposite in="soft" in2="wBulk" operator="arithmetic" k1="1" result="hotBulk"/>'
+        + '<feGaussianBlur in="hotPoint" stdDeviation="' + sigma + ' 0" result="streakA"/>'
+        + '<feGaussianBlur in="hotBulk" stdDeviation="' + sigmaBulk + ' 0" result="streakBraw"/>'
+        + '<feComponentTransfer in="streakBraw" result="streakB"><feFuncA type="linear" slope="0.55"/></feComponentTransfer>'
+        + '<feComposite in="streakA" in2="streakB" operator="arithmetic" k2="1" k3="1" result="streak"/>'
+        + '<feFlood flood-color="' + accent.hex + '" flood-opacity="0.8" result="tint"/>'
+        + '<feComposite in="tint" in2="streak" operator="in" result="colored"/>'
+        + '<feBlend in="SourceGraphic" in2="colored" mode="screen"/>'
+        + '</filter>';
+      (document.documentElement || document.body).appendChild(svg);
+      fxFlare.defs = svg;
+      return svg;
     };
-    const fxFlareRects = () => {
-      const out = [];
-      fxGlowNodes.forEach((entry) => {
+    /* 正文区域：由输入框与头部推出来（消息列表那一块矩形），挖掉不让它拉丝。
+       找不到输入框/头部就不挖（宁可全屏都拉丝，也不瞎盖一块）。 */
+    const fxFlareHole = () => {
+      try {
+        const composer = document.querySelector('[data-dsh-composer]') || document.querySelector('[data-composer-card]');
+        if (!composer) return null;
+        const c = composer.getBoundingClientRect();
+        if (c.width < 80) return null;
+        let top = 0;
+        const header = document.querySelector('header[class*="_header"]') || document.querySelector('[data-dsh-header]');
+        if (header) {
+          const h = header.getBoundingClientRect();
+          if (h.height > 8) top = Math.max(0, h.bottom);
+        }
+        if (top >= c.top - 24) top = 0;
+        /* 第35棒：横向起点对齐到「真正的消息列」（userRow 有整列宽度），
+           宿主给 composer 的宽度是消息列宽 + 32px，以前 ±6 会让洞比消息列宽 22px。 */
+        let left = Math.max(0, Math.round(c.left - 6));
         try {
-          const r = entry.el.getBoundingClientRect();
-          if (r.width * r.height < FX_MIN_GLOW_AREA) return;
-          if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return;
-          out.push({ r, weight: entry.weight, framed: entry.framed });
+          let best = 0;
+          let bestLeft = 0;
+          Array.prototype.slice.call(document.querySelectorAll('[class*="userRow"]')).forEach((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width > best) { best = r.width; bestLeft = r.left; }
+          });
+          if (best > 160) left = Math.max(0, Math.round(bestLeft - 6));
         } catch (error) { /* ignore */ }
-      });
+        /* 第35棒（vv 2026-12-05）：不许用户气泡「走」全屏光晕滤镜——
+           气泡靠消息列右缘，像素光晕的横向拉丝会把气泡的亮块糊出洞外，
+           在洞的右边界上留下一条竖直分界线（22px 收窄到 6px 后仍然看得见）。
+           做法：洞的右边界直接推到窗口右缘，消息带右侧整片不再参与光晕；
+           右栏 / HUD 挂件由 fxFlareIslands 用「岛」重新点亮，观感不丢。 */
+        const right = Math.max(left + 40, Math.round(window.innerWidth || 1));
+        return {
+          x: left,
+          y: Math.round(top),
+          w: Math.max(0, right - left),
+          h: Math.max(0, Math.round(c.top - top + 6)),
+        };
+      } catch (error) { return null; }
+    };
+    const fxFlareIslands = (hole) => {
+      const out = [];
+      if (!hole) return out;
+      try {
+        Array.prototype.slice.call(document.querySelectorAll('.dsh-bg-panel, [role="dialog"], .dsh-widget, [data-dsh-rightbar]')).forEach((el) => {
+          try {
+            const cs = window.getComputedStyle(el);
+            if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return;
+            if (Number(cs.opacity) < 0.1) return;
+            const r = el.getBoundingClientRect();
+            if (r.width < 120 || r.height < 80) return;
+            /* 只取和洞相交的部分（洞外面本来就在遮罩里，叠上去反而又被 evenodd 挖掉） */
+            const x = Math.max(hole.x, Math.round(r.left));
+            const y = Math.max(hole.y, Math.round(r.top));
+            const right = Math.min(hole.x + hole.w, Math.round(r.right));
+            const bottom = Math.min(hole.y + hole.h, Math.round(r.bottom));
+            if (right - x < 24 || bottom - y < 24) return;
+            out.push({ x, y, w: right - x, h: bottom - y });
+          } catch (error) { /* ignore */ }
+        });
+      } catch (error) { /* ignore */ }
       return out;
     };
-    const fxDrawFlare = (canvas) => {
+    /* 洞里的浮层（背景编辑面板 / 弹窗）要「重新点亮」：
+       mask 用 evenodd，外框 + 洞 + 岛 = 三层，岛里的像素又回到被滤镜处理的那一侧。
+       这是「背景菜单里按钮/灯/滑块没有光晕」的根因修复（vv 2026-12-05 真机 diag：
+       洞 696,116,1442,1122 把面板 700..1860 整个包住了）。 */
+    const fxFlareMaskUrl = (hole, islands) => {
+      const w = Math.max(1, Math.round(window.innerWidth || 1));
+      const h = Math.max(1, Math.round(window.innerHeight || 1));
+      let d = 'M0 0H' + w + 'V' + h + 'H0Z';
+      if (hole) d += ' M' + hole.x + ' ' + hole.y + 'H' + (hole.x + hole.w) + 'V' + (hole.y + hole.h) + 'H' + hole.x + 'Z';
+      (islands || []).forEach((r) => {
+        d += ' M' + r.x + ' ' + r.y + 'H' + (r.x + r.w) + 'V' + (r.y + r.h) + 'H' + r.x + 'Z';
+      });
+      return 'url("data:image/svg+xml;utf8,'
+        + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><path fill="white" fill-rule="evenodd" d="' + d + '"/></svg>')
+        + '")';
+    };
+    const fxFlareSyncMask = () => {
+      const layer = fxFlare.layer || document.getElementById(FX_FLARE_LAYER_ID);
+      if (!layer) return;
+      const hole = fxFlareHole();
+      const islands = fxFlareIslands(hole);
+      fxFlare.islands = islands;
+      const vw = Math.max(1, Math.round(window.innerWidth || 1));
+      const vh = Math.max(1, Math.round(window.innerHeight || 1));
+      /* key 必须带窗口尺寸：以前只按 hole 判断，窗口一变（最大化 / 改尺寸）遮罩不重画，
+         而 mask-size:100% 100% 会把旧尺寸的洞按比例拉过去 ——
+         表现就是「光晕整体错位、右侧一块没有光晕」。 */
+      const islandKey = (islands || []).map((r) => [r.x, r.y, r.w, r.h].join(',')).join(';');
+      const key = (hole ? [hole.x, hole.y, hole.w, hole.h].join(',') : 'none') + '|' + islandKey + '@' + vw + 'x' + vh;
+      if (key === fxFlare.maskKey) return;
+      fxFlare.maskKey = key;
+      const url = fxFlareMaskUrl(hole, islands);
+      try {
+        layer.style.webkitMaskImage = url;
+        layer.style.maskImage = url;
+        layer.style.webkitMaskSize = '100% 100%';
+        layer.style.maskSize = '100% 100%';
+      } catch (error) { /* ignore */ }
+      fxFlareDiag();
+    };
+    /* 排障自留地：把光晕层的几何 / 遮罩 / 输入框与顶栏矩形写进 localStorage，
+       机器上（或下一棒）可以直接从 leveldb 读出来定位「错位 / 某侧没有光晕」。 */
+    const fxFlareDiag = () => {
+      try {
+        const layer = document.getElementById(FX_FLARE_LAYER_ID);
+        const lr = layer ? layer.getBoundingClientRect() : null;
+        const composer = document.querySelector('[data-dsh-composer]') || document.querySelector('[data-composer-card]');
+        const cr = composer ? composer.getBoundingClientRect() : null;
+        const header = document.querySelector('header[class*="_header"]') || document.querySelector('[data-dsh-header]');
+        const hr = header ? header.getBoundingClientRect() : null;
+        const root = document.getElementById('root');
+        const rr = root ? root.getBoundingClientRect() : null;
+        const rec = {
+          at: Date.now(),
+          win: [window.innerWidth, window.innerHeight, window.devicePixelRatio],
+          mask: fxFlare.maskKey,
+          hole: fxFlareHole(),
+          islands: fxFlare.islands || [],
+          layerRect: lr ? [Math.round(lr.left), Math.round(lr.top), Math.round(lr.width), Math.round(lr.height)] : null,
+          maskSize: layer ? String(getComputedStyle(layer).maskSize || getComputedStyle(layer).webkitMaskSize || '') : '',
+          composer: cr ? [Math.round(cr.left), Math.round(cr.top), Math.round(cr.width), Math.round(cr.height)] : null,
+          header: hr ? [Math.round(hr.left), Math.round(hr.top), Math.round(hr.width), Math.round(hr.height)] : null,
+          root: rr ? [Math.round(rr.left), Math.round(rr.top), Math.round(rr.width), Math.round(rr.height)] : null,
+          scroll: [window.scrollX, window.scrollY],
+          docW: document.documentElement ? document.documentElement.scrollWidth : 0,
+          corner: fxFlare.cornerStats || null,
+          degraded: fxFlare.degraded,
+          sigma: fxFlare.sigma,
+        };
+        window.localStorage.setItem('dsh-exv-visual.diag.v1', JSON.stringify(rec));
+      } catch (error) { /* ignore */ }
+    };
+    const fxFlareResize = () => {
+      try {
+        fxFlare.maskKey = '';
+        fxFlareSyncMask();
+      } catch (error) { /* ignore */ }
+    };
+    const fxFlareOff = (keepCorner) => {
+      try {
+        const layer = document.getElementById(FX_FLARE_LAYER_ID);
+        if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
+        const defs = document.getElementById(FX_FLARE_DEFS_ID);
+        if (defs && defs.parentNode) defs.parentNode.removeChild(defs);
+      } catch (error) { /* ignore */ }
+      try { if (!keepCorner) fxCornerOff(); } catch (error) { /* ignore */ }
+      try {
+        if (fxFlare.resizeHooked) {
+          fxFlare.resizeHooked = false;
+          window.removeEventListener('resize', fxFlareResize);
+          window.removeEventListener('orientationchange', fxFlareResize);
+        }
+      } catch (error) { /* ignore */ }
+      window.clearInterval(fxFlare.timer);
+      fxFlare.timer = 0;
+      window.clearTimeout(fxFlare.guard);
+      fxFlare.guard = 0;
+      fxFlare.layer = null;
+      fxFlare.defs = null;
+      fxFlare.maskKey = '';
+      fxFlare.on = false;
+    };
+    /* 性能护栏（第35棒 v2）：旧版在开灯 1.6 秒后立刻量 30 帧 —— 那时正好是启动 / 开场动画
+       最忙的时候，vv 真机 diag 因此被误判成 degraded=1、σ 从 52 砍到 26（光晕看着「恢复了」
+       但只有一半强度）。现在：
+       ① 至少等 12 秒、并且开场遮罩不在场再测（最长等到 30 秒）；
+       ② 丢掉前 8 帧与 >200ms 的异常帧（系统卡顿 / 切后台 / 断电恢复），取中位数而不是平均值；
+       ③ 中位数 > 17.5ms 先把半径减半，3 秒后复测仍慢才关整层；测不出来就保持原样。 */
+    const fxFlareGuardMeasure = (done) => {
+      let last = performance.now();
+      const gaps = [];
+      const tick = (t) => {
+        if (!fxFlare.on) { done(null); return; }
+        if (document.hidden) { last = t; requestAnimationFrame(tick); return; }
+        const gap = t - last;
+        last = t;
+        if (gap > 0 && gap < 200) gaps.push(gap);
+        if (gaps.length < 38) { requestAnimationFrame(tick); return; }
+        const usable = gaps.slice(8).sort((a, b) => a - b);
+        const median = usable.length ? usable[Math.floor(usable.length / 2)] : null;
+        done(Number.isFinite(median) ? median : null);
+      };
+      requestAnimationFrame(tick);
+    };
+    const fxFlareStartGuard = () => {
+      if (fxFlare.guard) return;
+      const started = performance.now();
+      const wait = () => {
+        fxFlare.guard = 0;
+        if (!fxFlare.on) return;
+        const booting = Boolean(window.__DSH_EXV_BOOT_ACTIVE__);
+        const elapsed = performance.now() - started;
+        if ((booting || elapsed < 12000) && elapsed < 30000) {
+          fxFlare.guard = window.setTimeout(wait, 1000);
+          return;
+        }
+        fxFlareGuardMeasure((median) => {
+          if (median === null || !fxFlare.on || median <= 17.5) return;
+          if (fxFlare.degraded !== 0) return;
+          fxFlare.degraded = 1;
+          fxFlare.sigma = Math.max(18, Math.round(fxFlare.sigma / 2));
+          fxLog({ t: Date.now(), ok: false, stage: 'halo-perf', effects: 'halo', message: '中位帧间隔 ' + median.toFixed(1) + 'ms，拉丝半径减半到 ' + fxFlare.sigma });
+          fxFlareOn();
+          window.setTimeout(() => {
+            if (!fxFlare.on || fxFlare.degraded !== 1) return;
+            fxFlareGuardMeasure((again) => {
+              if (again === null || !fxFlare.on || again <= 17.5) return;
+              fxFlare.degraded = 2;
+              fxLog({ t: Date.now(), ok: false, stage: 'halo-perf', effects: 'halo', message: '中位帧间隔 ' + again.toFixed(1) + 'ms，像素光晕已自动关闭（角标/实心境保留）' });
+              /* 只关全屏像素滤镜，角标/实心境那层是异步光型图 + 30fps，很轻，留着别一起关 */
+              fxFlareOff(true);
+            });
+          }, 3000);
+        });
+      };
+      fxFlare.guard = window.setTimeout(wait, 1000);
+    };
+    const fxFlareOn = () => {
+      try {
+        fxFlareNeedDefs();
+        let layer = document.getElementById(FX_FLARE_LAYER_ID);
+        if (!layer) {
+          layer = document.createElement('div');
+          layer.id = FX_FLARE_LAYER_ID;
+          layer.setAttribute('data-dsh-exv-fx', '');
+          layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147482901;background:transparent;'
+            + 'backdrop-filter:url(#' + FX_FLARE_FILTER_ID + ');-webkit-backdrop-filter:url(#' + FX_FLARE_FILTER_ID + ');';
+          (document.body || document.documentElement).appendChild(layer);
+        } else if (document.body && layer.parentNode === document.body) {
+          document.body.appendChild(layer);
+        }
+        fxFlare.layer = layer;
+        fxFlare.maskKey = '';
+        fxFlareSyncMask();
+        if (!fxFlare.resizeHooked) {
+          fxFlare.resizeHooked = true;
+          window.addEventListener('resize', fxFlareResize);
+          window.addEventListener('orientationchange', fxFlareResize);
+        }
+        if (!fxFlare.timer) fxFlare.timer = window.setInterval(() => { try { fxFlareSyncMask(); } catch (error) { /* ignore */ } }, 800);
+        fxFlare.on = true;
+        try { fxCornerOn(); } catch (error) { /* ignore */ }
+        fxFlareStartGuard();
+      } catch (error) { /* ignore */ }
+    };
+    window.__DSH_EXV_FLARE__ = () => {
+      try {
+        const layer = document.getElementById(FX_FLARE_LAYER_ID);
+        return {
+          on: fxFlare.on,
+          degraded: fxFlare.degraded,
+          sigma: fxFlare.sigma,
+          mask: fxFlare.maskKey,
+          layer: Boolean(layer),
+          backdrop: layer ? String(getComputedStyle(layer).backdropFilter || getComputedStyle(layer).webkitBackdropFilter || '') : '',
+          hole: fxFlareHole(),
+          islands: (fxFlare.islands || []).length,
+          islandRects: fxFlare.islands || [],
+          win: (window.innerWidth || 0) + 'x' + (window.innerHeight || 0) + '@' + (window.devicePixelRatio || 1),
+          layerRect: (() => {
+            try {
+              const l = document.getElementById(FX_FLARE_LAYER_ID);
+              if (!l) return null;
+              const r = l.getBoundingClientRect();
+              return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
+            } catch (error) { return null; }
+          })(),
+          maskSize: (() => {
+            try {
+              const l = document.getElementById(FX_FLARE_LAYER_ID);
+              if (!l) return '';
+              const cs = getComputedStyle(l);
+              return String(cs.maskSize || cs.webkitMaskSize || '');
+            } catch (error) { return ''; }
+          })(),
+          cornerTargets: (fxCorner.targets || []).length,
+          cornerPanes: (fxCorner.panes || []).length,
+          cornerCanvas: Boolean(document.getElementById(FX_CORNER_CANVAS_ID)),
+        };
+      } catch (error) { return { error: String((error && error.message) || error) }; }
+    };
+    /* 角标 / 实心态的「假实心按钮」光晕（第34棒 v5，vv：光晕要放在元素下面，别盖在元素上）：
+       把「假实心方块」（角标）或「假实心矩形」（编辑态 / 高峰 / 扣款 / 用户气泡）喂给
+       与全屏像素光晕**同一套 filter 链**，只取「拉丝」那一路（不把实心源本身画出来）。
+
+       层级：画布挂进 #dsh-parallax（视差背景容器）里、z-index 高于背景层 ——
+       也就是**在所有界面元素下面**：光晕从卡片背后透出来，不糊卡里的字；
+       被右侧栏/弹窗盖住时也自然被盖住，不再需要单独算遮挡。
+
+       性能（v4 起）：光型图用 SVG data URL + <img> 异步解码；画布 0.5× 分辨率；30fps 封顶；
+       开灯即开始画（光型图异步解码，不再阻塞主线程）。 */
+    const FX_CORNER_CANVAS_ID = 'dsh-exv-flare-corners';
+    const FX_CORNER_MAX = 32;
+    const FX_CORNER_SQUARE = 28;       /* 铭牌角标假方块边长（vv：比上一档收一点） */
+    const FX_CORNER_SQUARE_BIG = 34;   /* 输入框角标 */
+    const FX_CORNER_INFLATE = 4;       /* 实心态：假矩形比卡面外扩 4px */
+    /* 第35棒：用户气泡的「欺骗加餐」（假实心源 + 光晕滤镜链）按 vv 要求去掉 ——
+       气泡只保留本体 CSS 的 box-shadow 泛光。原因是气泡靠消息列右缘，那层加餐
+       与全屏像素光晕的遮罩边界叠在一起时会显出一条竖直分界线；去掉后走原来的
+       泛光，观感差别不大、还少一层。 */
+    const FX_CORNER_SPECS = [
+      { id: 'plate', mode: 'corner', sel: '.dsh-clock-plate, .dsh-clip-slot, .dsh-np, [data-dsh-composer], [data-composer-card]', max: 18, skipEditing: true },
+      { id: 'solid', mode: 'rect', sel: '.dsh-widget.is-editing .dsh-widget-edit, .dsh-widget-status[data-peak="1"], .dsh-widget-balance[data-spending="1"]', max: 14 },
+    ];
+    const fxCorner = { canvas: null, defs: null, raf: 0, refresh: 0, startTimer: 0, struct: [], targets: [], sig: '', sprites: {}, spriteOrder: [], last: 0 };
+    const fxCornerIsSolid = (el) => {
+      try {
+        if (!el || !el.getAttribute) return false;
+        if (el.getAttribute('data-peak') === '1') return true;
+        if (el.getAttribute('data-spending') === '1') return true;
+      } catch (error) { /* ignore */ }
+      return false;
+    };
+    /* 假实心源 → 只留「拉丝」：把滤镜链写进一张 SVG data URL，异步解码成 <img>。
+       参数和全屏像素光晕同一套（同一个 sigma、同样的阈值/腐蚀/权重/染色）。 */
+    const fxCornerStreakUrl = (w, h, padX, padY, accent, sigma) => {
+      const sw = Math.max(8, Math.round(w + padX * 2));
+      const sh = Math.max(8, Math.round(h + padY * 2));
+      const sigmaBulk = Math.round(sigma * 2.2);
+      const fx = '<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="' + sw + '" height="' + sh + '" color-interpolation-filters="sRGB">'
+        + '<feColorMatrix in="SourceGraphic" type="matrix" result="lum"'
+        + ' values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0.30 0.59 0.11 0 0"/>'
+        + '<feComponentTransfer in="lum" result="hot"><feFuncA type="linear" slope="6" intercept="-3.0"/></feComponentTransfer>'
+        + '<feMorphology in="hot" operator="erode" radius="2" result="slim"/>'
+        + '<feGaussianBlur in="slim" stdDeviation="2.5" result="soft"/>'
+        + '<feGaussianBlur in="soft" stdDeviation="30" result="bulk"/>'
+        + '<feComponentTransfer in="bulk" result="wPoint"><feFuncA type="table" tableValues="1 0.95 0.8 0.55 0.3"/></feComponentTransfer>'
+        + '<feComponentTransfer in="bulk" result="wBulk"><feFuncA type="table" tableValues="0 0.05 0.2 0.45 0.7"/></feComponentTransfer>'
+        + '<feComposite in="soft" in2="wPoint" operator="arithmetic" k1="1" result="hotPoint"/>'
+        + '<feComposite in="soft" in2="wBulk" operator="arithmetic" k1="1" result="hotBulk"/>'
+        + '<feGaussianBlur in="hotPoint" stdDeviation="' + sigma + ' 0" result="streakA"/>'
+        + '<feGaussianBlur in="hotBulk" stdDeviation="' + sigmaBulk + ' 0" result="streakBraw"/>'
+        + '<feComponentTransfer in="streakBraw" result="streakB"><feFuncA type="linear" slope="0.55"/></feComponentTransfer>'
+        + '<feComposite in="streakA" in2="streakB" operator="arithmetic" k2="1" k3="1" result="streak"/>'
+        + '<feFlood flood-color="' + accent + '" flood-opacity="0.9" result="tint"/>'
+        + '<feComposite in="tint" in2="streak" operator="in"/>'
+        + '</filter>';
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + sw + '" height="' + sh + '" viewBox="0 0 ' + sw + ' ' + sh + '">'
+        + '<defs>' + fx + '</defs>'
+        + '<rect x="' + padX + '" y="' + padY + '" width="' + Math.max(1, w) + '" height="' + Math.max(1, h) + '" fill="' + accent + '" filter="url(#f)"/>'
+        + '</svg>';
+      return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    };
+    const FX_CORNER_PAD = { corner: [150, 70], rect: [240, 120] };
+    const fxCornerSpriteGet = (w, h, mode) => {
+      const accent = fxAccentRgb();
+      const sigma = fxFlare.sigma;
+      const key = mode + '|' + Math.round(w) + 'x' + Math.round(h) + '|' + accent.hex + '|' + sigma;
+      const hit = fxCorner.sprites[key];
+      if (hit) return hit.ready ? hit : null;
+      const pad = FX_CORNER_PAD[mode] || FX_CORNER_PAD.rect;
+      const rec = { ready: false, padX: pad[0], padY: pad[1], w: Math.round(w), h: Math.round(h), img: null };
+      try {
+        const img = new Image();
+        rec.img = img;
+        img.onload = () => { rec.ready = true; };
+        img.onerror = () => { rec.ready = false; };
+        img.src = fxCornerStreakUrl(w, h, pad[0], pad[1], accent.hex, sigma);
+      } catch (error) { /* ignore */ }
+      fxCorner.sprites[key] = rec;
+      fxCorner.spriteOrder.push(key);
+      while (fxCorner.spriteOrder.length > 20) {
+        const drop = fxCorner.spriteOrder.shift();
+        if (drop !== undefined) delete fxCorner.sprites[drop];
+      }
+      return null;
+    };
+    /* 画布挂在视差背景容器里：光晕在所有界面元素下面（从卡背后透出来，不盖内容）。 */
+    const fxCornerHost = () => {
+      try {
+        const p = document.getElementById('dsh-parallax');
+        if (p && p.isConnected) return p;
+      } catch (error) { /* ignore */ }
+      return document.body || document.documentElement;
+    };
+    const fxCornerMount = () => {
+      try {
+        let canvas = document.getElementById(FX_CORNER_CANVAS_ID);
+        const host = fxCornerHost();
+        if (!canvas) {
+          canvas = document.createElement('canvas');
+          canvas.id = FX_CORNER_CANVAS_ID;
+          canvas.setAttribute('data-dsh-exv-fx', '');
+          canvas.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;z-index:40;mix-blend-mode:screen;';
+          host.appendChild(canvas);
+        } else if (canvas.parentNode !== host) {
+          host.appendChild(canvas);
+        }
+        fxCorner.canvas = canvas;
+        return canvas;
+      } catch (error) { return null; }
+    };
+    /* 目标被滚动容器裁掉时，光晕也要一起裁：
+       用户气泡滚到顶栏下面时，气泡本身被滚动容器裁掉了，但 getBoundingClientRect
+       还是给整块矩形（不受 overflow 影响），光晕就会「露在顶栏上」。
+
+       第35棒 v2 根因（真机 DOM 结构查自宿主 bundle）：
+       从用户气泡到「真正滚动的那一层」隔了十几层 —— chat 自己的 .V4vHZW_scroll
+       是 overflow:clip visible（不裁纵向），.V4vHZW_root 是 visible clip（只裁横向），
+       真正纵向裁剪的是外层 [data-conversation-scroll]（overflow-y:auto，位于表头下方）。
+       旧实现只往上找 12 层、且只认第一个 overflow 祖先后立刻返回：层数一超就返回 null，
+       于是完全不裁 → 气泡滚进顶栏时光晕继续画在顶栏后面（顶栏是半透明+blur，透出来）。
+       现在按规范取**所有**裁剪祖先的交集（含 overflow:clip 与 contain:paint），再用视口封顶；
+       不管真实链路多深、中间夹了几层 overflow，拿到的都是真实可见区。 */
+    const fxClipInfoOf = (el) => {
+      let left = 0;
+      let top = 0;
+      let right = Math.max(1, window.innerWidth || 1);
+      let bottom = Math.max(1, window.innerHeight || 1);
+      try {
+        let node = el.parentElement;
+        let depth = 0;
+        while (node && node !== document.documentElement && depth < 64) {
+          if (node !== document.body) {
+            const cs = window.getComputedStyle(node);
+            if (cs && cs.display !== 'contents') {
+              let ox = String(cs.overflowX || 'visible');
+              let oy = String(cs.overflowY || 'visible');
+              /* 规范：一轴 visible、另一轴 hidden/scroll/auto 时，visible 那轴按 auto 裁 */
+              if (ox === 'visible' && /^(auto|scroll|hidden)$/.test(oy)) ox = 'auto';
+              if (oy === 'visible' && /^(auto|scroll|hidden)$/.test(ox)) oy = 'auto';
+              const contain = String(cs.contain || '');
+              const paint = /(paint|content|strict)/.test(contain);
+              const clipX = paint || ox !== 'visible';
+              const clipY = paint || oy !== 'visible';
+              const cw = node.clientWidth || 0;
+              const ch = node.clientHeight || 0;
+              if ((clipX || clipY) && cw > 0 && ch > 0) {
+                const nr = node.getBoundingClientRect();
+                const nl = nr.left + (node.clientLeft || 0);
+                const nt = nr.top + (node.clientTop || 0);
+                if (clipX) {
+                  left = Math.max(left, nl);
+                  right = Math.min(right, nl + cw);
+                }
+                if (clipY) {
+                  top = Math.max(top, nt);
+                  bottom = Math.min(bottom, nt + ch);
+                }
+              }
+            }
+          }
+          node = node.parentElement;
+          depth += 1;
+        }
+      } catch (error) { /* ignore */ }
+      if (right - left < 2 || bottom - top < 2) return null;
+      return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) };
+    };
+    const fxCornerSync = () => {
+      fxCornerMount();
+      const struct = [];
+      const matched = [];
+      FX_CORNER_SPECS.forEach((spec) => {
+        let list = [];
+        try { list = Array.prototype.slice.call(document.querySelectorAll(spec.sel)); } catch (error) { list = []; }
+        let used = 0;
+        list.forEach((el) => {
+          try {
+            if (used >= spec.max || struct.length >= FX_CORNER_MAX) return;
+            if (!el || !el.isConnected) return;
+            if (el.closest('[data-dsh-exv-fx]')) return;
+            if (spec.skipEditing && el.closest('.dsh-widget.is-editing')) return;
+            if (spec.mode === 'corner' && fxCornerIsSolid(el)) return;
+            if (matched.some((m) => m !== el && m.contains(el))) return;
+            matched.push(el);
+            used += 1;
+            struct.push({ spec, el, clip: spec.mode === 'rect' ? fxClipInfoOf(el) : null });
+          } catch (error) { /* ignore */ }
+        });
+      });
+      fxCorner.struct = struct;
+      fxCorner.sig = '';
+    };
+    /* 每帧（30fps 封顶）：重读矩形 → 位置变了才重画；光型图按需异步准备。 */
+    const fxCornerFrame = () => {
+      if (document.hidden) return;
+      const out = [];
+      let sig = 17;
+      (fxCorner.struct || []).forEach((t) => {
+        try {
+          if (!t.el || !t.el.isConnected) return;
+          if (t.spec.mode === 'corner') {
+            if (fxCornerIsSolid(t.el)) return;
+            if (t.el.closest('.dsh-widget.is-editing')) return;
+            const r = t.el.getBoundingClientRect();
+            if (r.width < 20 || r.height < 12) return;
+            if (r.right < -6 || r.left > (window.innerWidth || 0) + 6) return;
+            if (r.bottom < -6 || r.top > (window.innerHeight || 0) + 6) return;
+            let size = FX_CORNER_SQUARE;
+            try {
+              if (t.el.matches && t.el.matches('[data-dsh-composer], [data-composer-card]')) size = FX_CORNER_SQUARE_BIG;
+            } catch (error) { /* ignore */ }
+            const corners = [
+              { x: r.left + 1, y: r.top + 1, dx: 1, dy: 1 },
+              { x: r.right - 1, y: r.top + 1, dx: -1, dy: 1 },
+              { x: r.left + 1, y: r.bottom - 1, dx: 1, dy: -1, bottom: true },
+              { x: r.right - 1, y: r.bottom - 1, dx: -1, dy: -1, bottom: true },
+            ];
+            corners.forEach((c) => {
+              sig = (sig * 31 + Math.round(c.x) * 2 + Math.round(c.y) * 3 + (c.dx > 0 ? 1 : 2) + (c.dy > 0 ? 3 : 4)) | 0;
+            });
+            out.push({ mode: 'corner', size, corners });
+          } else {
+            const r = t.el.getBoundingClientRect();
+            if (r.width < 24 || r.height < 14) return;
+            if (r.right < -6 || r.left > (window.innerWidth || 0) + 6) return;
+            if (r.bottom < -6 || r.top > (window.innerHeight || 0) + 6) return;
+            const clip = t.clip;
+            if (clip && (r.right <= clip.left || r.left >= clip.right || r.bottom <= clip.top || r.top >= clip.bottom)) return;
+            sig = (sig * 31 + Math.round(r.left) * 2 + Math.round(r.top) * 3 + Math.round(r.width) + Math.round(r.height) * 5) | 0;
+            if (clip) sig = (sig * 31 + clip.left + clip.top * 3 + clip.right * 5 + clip.bottom * 7) | 0;
+            out.push({ mode: 'rect', left: r.left, top: r.top, w: r.width, h: r.height, clip });
+          }
+        } catch (error) { /* ignore */ }
+      });
+      const key = String(fxCorner.struct.length) + '|' + String(sig);
+      if (key === fxCorner.sig) return;
+      fxCorner.sig = key;
+      fxCorner.targets = out;
+      try {
+        /* 第35棒：给真机 diag 留一份「气泡等实心态有没有拿到裁剪框」的证据 */
+        const rects = out.filter((t) => t.mode === 'rect');
+        const clipped = rects.filter((t) => t.clip);
+        fxFlare.cornerStats = {
+          rects: rects.length,
+          clipped: clipped.length,
+          clip: clipped.length ? [clipped[0].clip.left, clipped[0].clip.top, clipped[0].clip.right, clipped[0].clip.bottom] : null,
+        };
+      } catch (error) { /* ignore */ }
+      const canvas = fxCorner.canvas && fxCorner.canvas.isConnected ? fxCorner.canvas : fxCornerMount();
+      if (canvas) fxCornerDraw(canvas);
+    };
+    const fxCornerDraw = (canvas) => {
       const w = window.innerWidth || 1;
       const h = window.innerHeight || 1;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.max(1, Math.round(w * dpr));
-        canvas.height = Math.max(1, Math.round(h * dpr));
+      /* 0.5× 分辨率：拉丝本来就是软的，省一半以上填充成本（4K 窗口也不怕） */
+      const scale = Math.max(0.5, Math.min(window.devicePixelRatio || 1, 2) * 0.5);
+      if (canvas.width !== Math.round(w * scale) || canvas.height !== Math.round(h * scale)) {
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
         canvas.style.width = w + 'px';
         canvas.style.height = h + 'px';
       }
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      const accent = fxAccentRgb();
-      const rgba = (alpha) => 'rgba(' + accent.r + ',' + accent.g + ',' + accent.b + ',' + alpha + ')';
-      const rects = fxFlareRects().sort((a, b) => (b.r.width * b.r.height) - (a.r.width * a.r.height)).slice(0, 16);
-      rects.forEach((entry) => {
-        const r = entry.r;
-        if (entry.framed) {
-          /* 只画上下两条边光 */
-          const cx0 = r.left + r.width / 2;
-          const half0 = Math.max(r.width * 0.55, 40);
-          const s0 = Math.min(1.2, entry.weight * 0.9);
-          const edgeY = [r.top + 1.5, r.bottom - 1.5];
-          edgeY.forEach((ey) => {
-            const g0 = ctx.createLinearGradient(cx0 - half0, ey, cx0 + half0, ey);
-            g0.addColorStop(0, rgba(0));
-            g0.addColorStop(0.2, rgba(0.06 * s0));
-            g0.addColorStop(0.5, rgba(0.22 * s0));
-            g0.addColorStop(0.8, rgba(0.06 * s0));
-            g0.addColorStop(1, rgba(0));
-            ctx.fillStyle = g0;
-            ctx.fillRect(cx0 - half0, ey - 1.5, half0 * 2, 3);
-            ctx.fillStyle = rgba(0.08 * s0);
-            ctx.fillRect(cx0 - half0 + 6, ey - 4, half0 * 2 - 12, 1);
-          });
-          return;
-        }
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const half = Math.max(r.width * 0.9 + r.height * 0.6, 48);
-        const bar = Math.max(3, Math.min(48, r.height));
-        const areaFade = Math.min(1, 1600 / (r.width * r.height + 1200));
-        const strength = Math.min(3, entry.weight * (0.6 + areaFade));
-        const grad = ctx.createLinearGradient(cx - half, cy, cx + half, cy);
-        grad.addColorStop(0, rgba(0));
-        grad.addColorStop(0.2, rgba(0.06 * strength));
-        grad.addColorStop(0.5, rgba(0.2 * strength));
-        grad.addColorStop(0.8, rgba(0.06 * strength));
-        grad.addColorStop(1, rgba(0));
-        ctx.fillStyle = grad;
-        ctx.fillRect(cx - half, cy - bar / 2, half * 2, bar);
-        ctx.fillStyle = rgba(0.05 * strength);
-        ctx.fillRect(cx - half * 0.7, cy - bar, half * 1.4, 1);
-        ctx.fillRect(cx - half * 0.7, cy + bar, half * 1.4, 1);
+      const corners = [];
+      const rects = [];
+      fxCorner.targets.forEach((t) => { (t.mode === 'rect' ? rects : corners).push(t); });
+      /* 先画实心态（整卡），再画角标，角标压在上面 */
+      rects.forEach((t) => {
+        const sprite = fxCornerSpriteGet(t.w + FX_CORNER_INFLATE * 2, t.h + FX_CORNER_INFLATE * 2, 'rect');
+        if (!sprite) return;
+        try {
+          ctx.save();
+          if (t.clip) {
+            /* 跟着滚动容器的可视区裁一刀：气泡滚进顶栏下面时，光也别露出来 */
+            ctx.beginPath();
+            ctx.rect(t.clip.left, t.clip.top, t.clip.right - t.clip.left, t.clip.bottom - t.clip.top);
+            ctx.clip();
+          }
+          ctx.globalAlpha = 0.62;
+          ctx.drawImage(sprite.img, Math.round(t.left - FX_CORNER_INFLATE - sprite.padX), Math.round(t.top - FX_CORNER_INFLATE - sprite.padY), sprite.w + sprite.padX * 2, sprite.h + sprite.padY * 2);
+          ctx.restore();
+        } catch (error) { /* ignore */ }
       });
+      corners.forEach((t) => {
+        const sprite = fxCornerSpriteGet(t.size, t.size, 'corner');
+        if (!sprite) return;
+        t.corners.forEach((c) => {
+          try {
+            ctx.save();
+            ctx.translate(c.x, c.y);
+            ctx.scale(c.dx, c.dy);
+            ctx.drawImage(sprite.img, -sprite.padX, -sprite.padY, sprite.w + sprite.padX * 2, sprite.h + sprite.padY * 2);
+            ctx.restore();
+          } catch (error) { /* ignore */ }
+        });
+      });
+    };
+    const fxCornerOff = () => {
+      const canvas = document.getElementById(FX_CORNER_CANVAS_ID);
+      if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
+      window.clearTimeout(fxCorner.startTimer);
+      fxCorner.startTimer = 0;
+      if (fxCorner.raf) { cancelAnimationFrame(fxCorner.raf); fxCorner.raf = 0; }
+      window.clearInterval(fxCorner.refresh);
+      fxCorner.refresh = 0;
+      fxCorner.struct = [];
+      fxCorner.targets = [];
+      fxCorner.sig = '';
+      fxCorner.sprites = {};
+      fxCorner.spriteOrder = [];
+      fxCorner.canvas = null;
+    };
+    const fxCornerStart = () => {
+      fxCorner.startTimer = 0;
+      try { fxCornerSync(); } catch (error) { /* ignore */ }
+      if (!fxCorner.refresh) fxCorner.refresh = window.setInterval(() => { try { fxCornerSync(); } catch (error) { /* ignore */ } }, 500);
+      if (!fxCorner.raf) {
+        const loop = () => {
+          fxCorner.raf = requestAnimationFrame(loop);
+          const now = performance.now();
+          if (now - fxCorner.last < 33) return;   /* 30fps 封顶 */
+          fxCorner.last = now;
+          try { if (fxCorner.canvas) fxCornerFrame(); } catch (error) { /* ignore */ }
+        };
+        fxCorner.raf = requestAnimationFrame(loop);
+      }
+    };
+    const fxCornerOn = () => {
+      try {
+        if (!fxCornerMount()) return;
+        fxCornerStart();
+      } catch (error) { /* ignore */ }
+    };
+    /* 排障：手动重画一次，并回目标数 / 光型缓存（Console / 探针用） */
+    window.__DSH_EXV_FLARE_DRAW__ = () => {
+      try {
+        window.clearTimeout(fxCorner.startTimer);
+        fxCorner.startTimer = 0;
+        fxCornerMount();
+        fxCornerSync();
+        fxCorner.sig = '';
+        fxCornerFrame();
+        const c = document.getElementById(FX_CORNER_CANVAS_ID);
+        if (c) fxCornerDraw(c);
+        const byMode = { corner: 0, rect: 0 };
+        fxCorner.targets.forEach((t) => { byMode[t.mode] = (byMode[t.mode] || 0) + 1; });
+        const sprites = Object.keys(fxCorner.sprites);
+        return {
+          targets: fxCorner.targets.length,
+          byMode,
+          canvas: Boolean(c),
+          canvasParent: c && c.parentNode ? (c.parentNode.id || c.parentNode.tagName) : null,
+          sprites: sprites.length,
+          spritesReady: sprites.filter((k) => fxCorner.sprites[k].ready).length,
+          clipStats: fxFlare.cornerStats || null,
+        };
+      } catch (error) { return { error: String((error && error.message) || error) }; }
     };
     const fxState = { sig: '', armed: false, armDone: false, armTimer: 0, raf: 0, scanTimer: 0, lastDraw: 0, bootTimer: 0, observer: null, sweepTimer: 0, targets: [] };
     /* 防黑屏绊线（色差专用）：滤镜挂上整页时在 localStorage 留一个「已武装」标记，
@@ -314,10 +976,82 @@ window.__ModuleLoader__.load({
       const off = fxChromaOffset();
       const stamp = off.ui + '/' + off.bg;
       if (defs.getAttribute('data-built') !== stamp) {
-        defs.innerHTML = fxFilterMarkup(FX_FILTER_UI, off.ui) + fxFilterMarkup(FX_FILTER_BG, off.bg);
+        let markup = fxFilterMarkup(FX_FILTER_UI, off.ui) + fxFilterMarkup(FX_FILTER_BG, off.bg)
+          + fxFilterMarkup(FX_FILTER_BGONLY, Math.round(off.bg * 0.6 * 10) / 10);
+        /* 第36棒·镜头模式：这条只给「遮罩 backdrop 层」用（见 FX_LENS_ID）。
+           位移本身仍是常数 dx；「越靠边越强」由那一层的**横向遮罩**做——
+           中间遮罩透明 = 不叠这次色差，两侧遮罩实心 = 100% 色差。 */
+        markup += fxFilterMarkup(FX_FILTER_LENS, Math.round(off.bg * 10) / 10);
+        defs.innerHTML = markup;
         defs.setAttribute('data-built', stamp);
       }
       return defs;
+    };
+    /* 背景色差：只给背景层。背景是静态的、只占一层，位移可以比整页色差放得更开（×1.7）。
+       和整页色差同时开时以整页的为准（背景层会被整页的 bg 滤镜覆盖）。 */
+    /* 分图层背景色差：一排灯，一层一个开关。
+       背景图 = 本体 .pl-bg + 增强包自己的 #dsh-visual-bg（分开两棵树，得一起挂）；
+       其余各层在 #dsh-parallax 里各是独立元素，可以分别拆。 */
+    const BG_CHROMA_LAYERS = ['bg', 'grid', 'rain', 'live2d', 'logos'];
+    const fxBgChromaSelectors = (id) => {
+      if (id === 'bg') return ['.pl-bg', '#dsh-visual-bg'];
+      if (id === 'grid') return ['.pl-grid-layer'];
+      if (id === 'rain') return ['.pl-rain-layer'];
+      if (id === 'live2d') return ['.pl-live2d'];
+      if (id === 'logos') return ['.pl-logos'];
+      return [];
+    };
+    const fxBgChromaState = () => {
+      try {
+        const root = document.getElementById('dsh-parallax');
+        if (!root) return [];
+        return BG_CHROMA_LAYERS.filter((id) => {
+          for (const sel of fxBgChromaSelectors(id)) {
+            const nodes = root.querySelectorAll(sel);
+            for (let i = 0; i < nodes.length; i += 1) {
+              if (String(nodes[i].style.filter || '').indexOf(FX_FILTER_BGONLY) >= 0) return true;
+            }
+          }
+          return false;
+        });
+      } catch (error) { return []; }
+    };
+    const fxApplyBgChroma = (list) => {
+      try {
+        const root = document.getElementById('dsh-parallax');
+        if (!root) return;
+        const wanted = (Array.isArray(list) ? list : []).filter((id) => BG_CHROMA_LAYERS.indexOf(id) >= 0);
+        if (!wanted.length) {
+          BG_CHROMA_LAYERS.forEach((id) => {
+            fxBgChromaSelectors(id).forEach((sel) => {
+              Array.prototype.slice.call(root.querySelectorAll(sel)).forEach((el) => {
+                if (String(el.style.filter || '').indexOf(FX_FILTER_BGONLY) >= 0) el.style.filter = '';
+              });
+            });
+          });
+          return;
+        }
+        fxEnsureDefs();
+        const want = 'url(#' + FX_FILTER_BGONLY + ')';
+        const keep = new Set();
+        wanted.forEach((id) => {
+          fxBgChromaSelectors(id).forEach((sel) => {
+            Array.prototype.slice.call(root.querySelectorAll(sel)).forEach((el) => {
+              keep.add(el);
+              if (el.style.filter !== want) el.style.filter = want;
+            });
+          });
+        });
+        /* 关掉的层清掉；以后新出现的 #dsh-visual-bg 由 ensureBackground 补挂 */
+        BG_CHROMA_LAYERS.forEach((id) => {
+          fxBgChromaSelectors(id).forEach((sel) => {
+            Array.prototype.slice.call(root.querySelectorAll(sel)).forEach((el) => {
+              if (keep.has(el)) return;
+              if (String(el.style.filter || '').indexOf(FX_FILTER_BGONLY) >= 0) el.style.filter = '';
+            });
+          });
+        });
+      } catch (error) { /* ignore */ }
     };
     const fxApplyFilter = (on) => {
       /* 色差挂在「body 里除后效层之外的直接子节点」上——不能挂 body：body 有 filter 会变成
@@ -332,6 +1066,7 @@ window.__ModuleLoader__.load({
       const restore = () => {
         (fxState.targets || []).forEach((el) => { try { el.style.filter = ''; } catch (error) { /* ignore */ } });
         fxState.targets = [];
+        fxLensOff();
         /* 关灯时做三件事，保证「真关掉」：
            ① 全页扫一遍，任何还挂着本条滤镜的元素都摘掉；
            ② 所有滤镜定义节点都删（可能被重复加载的实例建过不止一个，
@@ -359,14 +1094,17 @@ window.__ModuleLoader__.load({
         const wantUi = 'url(#' + FX_FILTER_UI + ')';
         const wantBg = 'url(#' + FX_FILTER_BG + ')';
         try { fxEnsureDefs(); } catch (error) { /* ignore */ }
-        /* 只有两样不挂色差：滤镜定义本身（挂上去等于自己吃自己）、开机动画层（它要原样播完）。
-           溢光 / 颗粒 / CRT 容器和光晕画布也一起挂——否则整屏都被拆开，只有它们是锐利的，
-           看起来就像"浮在上面的一层"，这正是 vv 说的冲突。 */
+        /* 三样不挂色差：滤镜定义本身（挂上去等于自己吃自己）、开机动画层（它要原样播完）、
+           以及「脏玻璃」光晕层 —— 它自己就是给整屏做 backdrop-filter 的，
+           再被色差的整页 filter 包住会把 backdrop 根切断，两层都失效。 */
         const kids = Array.prototype.slice.call(document.body.children).filter((el) => {
           if (!el) return false;
           const tag = el.tagName;
           if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK') return false;
           if (el.id === 'dsh-visual-fxdef') return false;
+          if (el.id === 'dsh-exv-flare-layer' || el.id === 'dsh-exv-flare-defs') return false;
+          if (el.id === 'dsh-exv-flare-corners') return false;
+          if (el.id === FX_LENS_ID) return false;
           if (el.hasAttribute && el.hasAttribute('data-dsh-exv-boot')) return false;
           return true;
         });
@@ -432,19 +1170,34 @@ window.__ModuleLoader__.load({
           });
         }
 
-        /* 2) 色差：给 #root / 背景层 / 开场动画各挂同一条滤镜 */
+        /* 2) 色差：整页给 #root / 背景层各挂同一条滤镜；镜头模式改由一层横向遮罩的 backdrop 层做 */
         stage = 'chroma';
         let defs = document.getElementById('dsh-visual-fxdef');
+        const lensMode = filterOn && cfg.chromaMode === 'lens';
         if (!filterOn) {
           if (defs && defs.parentNode) defs.parentNode.removeChild(defs);
           fxApplyFilter(false);
+          fxLensOff();
           if (fxState.armed) fxDisarm();
+        } else if (lensMode) {
+          /* 镜头模式：先把整页滤镜的观察者 / 兜底扫描停掉（并摘掉已挂的 filter），
+             再补回 defs（镜头那条滤镜就定义在里面），最后挂带遮罩的 backdrop 层。 */
+          if (fxState.observer || fxState.sweepTimer || (fxState.targets || []).length) fxApplyFilter(false);
+          fxEnsureDefs();
+          fxLensOn();
+          fxArm();
         } else {
           /* 滤镜定义由 fxEnsureDefs 统一保证存在；它自己会补建、只写一次 markup */
+          fxLensOff();
           fxEnsureDefs();
           fxApplyFilter(true);
           fxArm();
         }
+        /* 2b) 背景色差：只给背景层；整页色差开着时跳过（它已经给背景挂了 bg 滤镜） */
+        stage = 'bgchroma';
+        try {
+          fxApplyBgChroma(filterOn ? [] : (Array.isArray(cfg.bgChroma) ? cfg.bgChroma : []));
+        } catch (error) { /* ignore */ }
 
         /* 3) 暗角：只盖在 #dsh-parallax 这一层 */
         stage = 'vignette';
@@ -462,44 +1215,13 @@ window.__ModuleLoader__.load({
           }
         }
 
-        /* 4) 光晕：拉丝画布 + 每帧重画 */
+        /* 4) 光晕：一层全屏「脏玻璃」像素滤镜（backdrop-filter + 水平拉丝），
+              正文区域用遮罩挖掉；不再给任何控件单独画光。 */
         stage = 'flare';
-        let flare = document.getElementById('dsh-fx-flare');
         if (!flareOn) {
-          if (flare && flare.parentNode) flare.parentNode.removeChild(flare);
-          if (fxState.raf) { cancelAnimationFrame(fxState.raf); fxState.raf = 0; }
-          window.clearInterval(fxState.scanTimer);
-          fxState.scanTimer = 0;
-          fxGlowNodes.length = 0;
+          fxFlareOff();
         } else {
-          if (!flare) {
-            flare = document.createElement('canvas');
-            flare.id = 'dsh-fx-flare';
-            flare.setAttribute('data-dsh-exv-fx', '');
-            flare.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;z-index:2147482901;mix-blend-mode:screen;opacity:.9;';
-            (document.body || document.documentElement).appendChild(flare);
-          }
-          if (document.body && flare.parentNode === document.body) {
-            document.body.appendChild(flare);
-          }
-          fxScan();
-          fxDrawFlare(flare);
-          if (!fxState.scanTimer) {
-            fxState.scanTimer = window.setInterval(() => { try { fxScan(); } catch (error) { /* ignore */ } }, 700);
-          }
-          if (!fxState.raf) {
-            const loop = () => {
-              fxState.raf = requestAnimationFrame(loop);
-              const t = performance.now();
-              if (t - fxState.lastDraw < 15) return;
-              fxState.lastDraw = t;
-              try {
-                const c = document.getElementById('dsh-fx-flare');
-                if (c) fxDrawFlare(c);
-              } catch (error) { /* ignore */ }
-            };
-            fxState.raf = requestAnimationFrame(loop);
-          }
+          fxFlareOn();
         }
         fxState.sig = sig;
         fxLog({
@@ -613,22 +1335,206 @@ window.__ModuleLoader__.load({
       const hit = VISUAL_BACKGROUNDS.find((entry) => entry.id === id);
       return hit ? hit.full : '';
     };
-    /* 把背景层插到视差层的「背景」壳之后：盖住本体背景图，但仍在网格 / 代码雨 / 主人物下面 */
-    /* 背景不裁图：0% = 整张图完整可见（contain），100% = 短边刚好填满视口（cover），
-       中间连续缩放；水平 / 垂直各 -100..100 在溢出范围内平移。 */
-    /* 相机模型：图层始终以「短边刚好填满」为最小尺寸（100%），只允许继续放大；
-       平移 = 相机在「放大后多出来的那部分画面」里移动，±100 正好到头，所以任何滑动都看不到图片边界。 */
+    /* 2026-12-04：本地自定义背景。和本体的「本地素材」分开：不压图、不限尺寸，
+       文件原样存进自己的 IndexedDB，运行时用 objectURL 挂到背景层。背景是静态的，
+       尺寸 / 位置只走 CSS（不跑 canvas），所以范围可以放得比随包背景大。 */
+    const LOCAL_BG_DB = 'dsh-exv-visual-bg';
+    const LOCAL_BG_STORE = 'files';
+    const localBg = { urls: {}, list: [], meta: {}, loading: null, error: '', importing: false };
+    const localBgDb = () => new Promise((resolve, reject) => {
+      let req = null;
+      try { req = window.indexedDB.open(LOCAL_BG_DB, 1); } catch (error) { reject(error); return; }
+      req.onupgradeneeded = () => { try { req.result.createObjectStore(LOCAL_BG_STORE, { keyPath: 'id' }); } catch (error) { /* ignore */ } };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('indexeddb'));
+    });
+    const localBgAll = () => localBgDb().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(LOCAL_BG_STORE, 'readonly');
+      const req = tx.objectStore(LOCAL_BG_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error || new Error('indexeddb'));
+    }));
+    const localBgPut = (row) => localBgDb().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(LOCAL_BG_STORE, 'readwrite');
+      try { tx.objectStore(LOCAL_BG_STORE).put(row); } catch (error) { reject(error); return; }
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('indexeddb'));
+    }));
+    const localBgDel = (id) => localBgDb().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(LOCAL_BG_STORE, 'readwrite');
+      try { tx.objectStore(LOCAL_BG_STORE).delete(id); } catch (error) { reject(error); return; }
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('indexeddb'));
+    }));
+    /* 读回全部本地背景：重建 objectURL，顺手量出原始像素尺寸（位置滑条的范围要用）。
+       第33棒：改成「单飞 + 记错误」，并把历史遗留的多余行收拾掉。
+       起因：导入后背景不生效——页面上可能有不止一个工厂实例（宿主重挂 / 重试导入），
+       旧实例的 list 是空的，它一跑 ensureBackground 就把别的实例挂好的层拆了；
+       另外早期删旧行是逐个 await，删失败会被 catch 吞掉，攒出好几行残留。 */
+    const localBgLoad = () => {
+      if (localBg.loading) return localBg.loading;
+      localBg.loading = localBgAll().then((rows) => {
+        Object.keys(localBg.urls).forEach((id) => { try { URL.revokeObjectURL(localBg.urls[id]); } catch (error) { /* ignore */ } });
+        localBg.urls = {};
+        localBg.meta = {};
+        localBg.list = (rows || []).map((row) => ({ id: row.id, name: row.name, size: row.size, at: row.at }));
+        localBg.error = '';
+        (rows || []).forEach((row) => {
+          let url = '';
+          try { url = URL.createObjectURL(row.blob); } catch (error) { url = ''; }
+          if (!url) return;
+          localBg.urls[row.id] = url;
+          const img = new Image();
+          img.onload = () => {
+            localBg.meta[row.id] = { w: img.naturalWidth || 1, h: img.naturalHeight || 1, name: row.name };
+            try { ensureBackground(); } catch (error) { /* ignore */ }
+          };
+          img.onerror = () => { localBg.error = '图片解码失败：' + String(row.name || row.id); };
+          img.src = url;
+        });
+        /* 只该留一张。历史上删旧行失败会攒出多行：这里以「配置里那张」为准收拾，其余删掉。
+           注意：导入过程中配置还指着旧的那张，这时候收拾会把刚放进去的新图当成多余的行删掉，
+           所以导入期间跳过（localBg.importing）。 */
+        try {
+          if (!localBg.importing) {
+            const cfg = readConfig();
+            const keepId = cfg.localBg || (localBg.list[0] && localBg.list[0].id) || '';
+            const extra = localBg.list.filter((row) => row.id !== keepId);
+            if (extra.length) {
+              localBg.list = localBg.list.filter((row) => row.id === keepId);
+              extra.forEach((row) => {
+                try { delete localBg.urls[row.id]; } catch (error) { /* ignore */ }
+                try { delete localBg.meta[row.id]; } catch (error) { /* ignore */ }
+                localBgDel(row.id).catch(() => {});
+              });
+            }
+          }
+        } catch (error) { /* ignore */ }
+        try { ensureBackground(); } catch (error) { /* ignore */ }
+        return localBg.list;
+      }).catch((error) => {
+        localBg.error = '读不到本地背景库：' + String((error && error.message) || error);
+        return [];
+      }).then((list) => {
+        localBg.loading = null;
+        return list;
+      });
+      return localBg.loading;
+    };
+    /* 等一张本地图解码完：导入后要拿真实宽高算大小 / 位置，否则第一帧按视口尺寸猜，观感不对 */
+    const localBgDecode = (id) => new Promise((resolve) => {
+      const url = localBg.urls[id] || '';
+      if (!url) { resolve(false); return; }
+      if (localBg.meta[id]) { resolve(true); return; }
+      let done = false;
+      const finish = (ok) => { if (done) return; done = true; resolve(ok); };
+      const img = new Image();
+      img.onload = () => {
+        localBg.meta[id] = {
+          w: img.naturalWidth || 1,
+          h: img.naturalHeight || 1,
+          name: (localBg.list.find((row) => row.id === id) || {}).name || '',
+        };
+        finish(true);
+      };
+      img.onerror = () => { localBg.error = '图片解码失败'; finish(false); };
+      img.src = url;
+      window.setTimeout(() => finish(false), 4000);
+    });
+    /* 导入：只留一张（和本体本地素材一个路子：选了就替换，没有卡片列表）。
+       原文件直接入库（不压缩、不限大小），立刻写配置 + 立刻挂上——不走草稿，免得「应用了没生效」。
+       第33棒：先把图解码出来拿真实宽高，再写配置、挂层；旧行改成并发删 + 删失败不挡新图；
+       大小 / 位置在导入时归到 100 / 0 / 0（上一次可能是随包背景的档位，套在本地图上会莫名其妙）。 */
+    const localBgImport = (files) => Promise.resolve().then(async () => {
+      const list = Array.prototype.slice.call(files || []);
+      const file = list.find((item) => item && (String(item.type || '').indexOf('image/') === 0
+        || /[.](png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(String(item.name || ''))));
+      if (!file) return false;
+      localBg.importing = true;
+      try {
+        const row = {
+          id: 'lb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          name: String(file.name || '本地图片'),
+          size: Number(file.size) || 0,
+          type: String(file.type || ''),
+          at: Date.now(),
+          blob: file,
+        };
+        /* 只留这一张：旧的全删（删失败也继续，别让一张坏行挡住新图） */
+        try {
+          const previous = await localBgAll();
+          await Promise.all((previous || []).map((old) => localBgDel(old.id).catch(() => false)));
+        } catch (error) { /* ignore */ }
+        await localBgPut(row);
+        await localBgLoad();
+        await localBgDecode(row.id);
+        writeConfig(Object.assign(readConfig(), {
+          background: 'local',
+          localBg: row.id,
+          backgroundSize: 100,
+          backgroundX: 0,
+          backgroundY: 0,
+        }));
+        ensureBackground();
+        return true;
+      } finally {
+        localBg.importing = false;
+      }
+    });
+    const localBgClear = () => {
+      const cfg = readConfig();
+      const id = cfg.localBg;
+      writeConfig(Object.assign(cfg, { background: 'none', localBg: '' }));
+      if (id) localBgDel(id).then(localBgLoad).catch(() => {});
+      ensureBackground();
+      return true;
+    };
+    /* 两套背景模型（和本体一致的结构）：
+       - 随包背景（BF3 六张）：沿用原来的「相机模型」——100% = 短边刚好填满、只允许放大，
+         ±100 在放大后多出来的画面里平移相机，到边就到头，怎么滑都看不到图片边界。
+       - 本地背景：沿用本体的「自定义壁纸对齐」五档（填充/适应/拉伸/平铺/居中），
+         只有「居中」才给大小与位置。
+       本体的随包背景也没有对齐选项，只有本地壁纸才有——这里保持同一套结构。 */
+    const BG_FIT_IDS = ['cover', 'contain', 'fill', 'tile', 'center'];
+    const VISUAL_BG_FIT_OPTIONS = [
+      { id: 'cover', label: '填充' },
+      { id: 'contain', label: '适应' },
+      { id: 'fill', label: '拉伸' },
+      { id: 'tile', label: '平铺' },
+      { id: 'center', label: '居中' },
+    ];
+    const bgFitOf = (values) => {
+      const fit = values && values.backgroundFit;
+      return BG_FIT_IDS.indexOf(fit) >= 0 ? fit : 'cover';
+    };
     const bgMetrics = (meta) => {
       const cw = window.innerWidth || 1;
       const ch = window.innerHeight || 1;
-      const iw = meta.w || 1;
-      const ih = meta.h || 1;
+      const iw = (meta && meta.w) || cw;
+      const ih = (meta && meta.h) || ch;
       const cover = Math.max(cw / iw, ch / ih);
       return { cw, ch, iw, ih, cover };
     };
     const applyBackgroundStyle = (layer, meta) => {
       const cfg = readConfig();
       const m = bgMetrics(meta);
+      if (cfg.background === 'local') {
+        const fit = bgFitOf(cfg);
+        layer.style.backgroundRepeat = fit === 'tile' ? 'repeat' : 'no-repeat';
+        if (fit === 'center') {
+          const scale = Math.max(0.1, Math.min(3, (Number(cfg.backgroundSize) || 100) / 100));
+          const offX = Math.max(-100, Math.min(100, Number(cfg.backgroundX) || 0));
+          const offY = Math.max(-100, Math.min(100, Number(cfg.backgroundY) || 0));
+          layer.style.backgroundSize = Math.round(m.iw * scale) + 'px ' + Math.round(m.ih * scale) + 'px';
+          layer.style.backgroundPosition = 'calc(50% + ' + offX + 'vw) calc(50% + ' + offY + 'vh)';
+          return;
+        }
+        layer.style.backgroundSize = { cover: 'cover', contain: 'contain', fill: '100% 100%', tile: 'auto' }[fit] || 'cover';
+        layer.style.backgroundPosition = 'center';
+        return;
+      }
+      /* 随包背景：相机模型（100–300%，±100 在溢出里移） */
+      layer.style.backgroundRepeat = 'no-repeat';
       const size = Math.max(100, Math.min(300, Number(cfg.backgroundSize) || 100)) / 100;
       const scale = m.cover * size;
       const rw = m.iw * scale;
@@ -642,43 +1548,201 @@ window.__ModuleLoader__.load({
       const dy = roomY <= 0.5 ? 0 : (y / 100) * roomY;
       layer.style.backgroundPosition = 'calc(50% + ' + dx.toFixed(1) + 'px) calc(50% + ' + dy.toFixed(1) + 'px)';
     };
-    /* 某条滑条在当前大小下还有没有移动余地（没有就禁用） */
+    /* 相机模型：某条位置滑条在当前大小下还有没有移动余地（没有就禁用） */
     const bgAxisRoom = (values, axis) => {
+      if (!values || values.background === 'local') return 0;
       const meta = VISUAL_BACKGROUNDS.find((entry) => entry.id === values.background);
       if (!meta) return 0;
       const m = bgMetrics(meta);
       const size = Math.max(100, Math.min(300, Number(values.backgroundSize) || 100)) / 100;
-      const scale = m.cover * size;
-      return axis === 'x' ? Math.max(0, m.iw * scale - m.cw) : Math.max(0, m.ih * scale - m.ch);
+      const rw = m.iw * m.cover * size;
+      const rh = m.ih * m.cover * size;
+      return axis === 'x' ? Math.max(0, rw - m.cw) : Math.max(0, rh - m.ch);
     };
-    const ensureBackground = () => {
+    /* 真正把背景层挂上 / 更新。单独拆出来，是因为「本地图还没读出来」时不能拆层，
+       只能等 / 重试（见 ensureBackground 的注释）。 */
+    const mountBackgroundLayer = (url, meta) => {
+      if (!url) return;
+      const root = document.getElementById('dsh-parallax');
+      if (!root) { scheduleBgRetry(600); return; }
+      /* 重复实例 / 宿主重挂可能留下多个同名层：只保留第一个 */
+      const dups = root.querySelectorAll('#dsh-visual-bg');
+      for (let i = 1; i < dups.length; i += 1) {
+        try { if (dups[i].parentNode) dups[i].parentNode.removeChild(dups[i]); } catch (error) { /* ignore */ }
+      }
+      let layer = document.getElementById('dsh-visual-bg');
+      if (!layer) {
+        layer = document.createElement('div');
+        layer.id = 'dsh-visual-bg';
+        layer.style.cssText = 'position:absolute;inset:0;background-repeat:no-repeat;background-position:center;pointer-events:none;';
+        /* 挂在本体背景图同一个视差壳里（.pl-bg 之后），这样两层吃同一个 transform，不会错位 */
+        const baseBg = root.querySelector('.pl-bg');
+        if (baseBg && baseBg.parentNode) baseBg.parentNode.insertBefore(layer, baseBg.nextSibling);
+        else root.appendChild(layer);
+      } else if (!layer.parentNode) {
+        const baseBg = root.querySelector('.pl-bg');
+        if (baseBg && baseBg.parentNode) baseBg.parentNode.insertBefore(layer, baseBg.nextSibling);
+        else root.appendChild(layer);
+      }
+      if (layer.style.backgroundImage.indexOf(url) < 0) layer.style.backgroundImage = 'url("' + url + '")';
+      applyBackgroundStyle(layer, meta);
+      /* 分图层背景色差：新插入 / 重建的增强包背景层要跟着「背景图」那盏灯走。
+         防冲：整页色差开着时这一盏本来就不生效（互斥），这里一并把 bgonly 摘掉，
+         免得「祖先 fx-bg + 自己 fx-bgonly」两层叠加出观感失控的色边。 */
       try {
-        const id = readConfig().background;
-        const meta = id && id !== 'none' ? VISUAL_BACKGROUNDS.find((entry) => entry.id === id) : null;
-        const url = meta ? meta.full : '';
-        let layer = document.getElementById('dsh-visual-bg');
-        if (!url) {
-          if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
-          return;
-        }
-        const root = document.getElementById('dsh-parallax');
-        if (!root) return;
-        if (!layer) {
-          layer = document.createElement('div');
-          layer.id = 'dsh-visual-bg';
-          layer.style.cssText = 'position:absolute;inset:0;background-repeat:no-repeat;background-position:center;pointer-events:none;';
-          /* 挂在本体背景图同一个视差壳里（.pl-bg 之后），这样两层吃同一个 transform，不会错位 */
-          const baseBg = root.querySelector('.pl-bg');
-          if (baseBg && baseBg.parentNode) baseBg.parentNode.insertBefore(layer, baseBg.nextSibling);
-          else root.appendChild(layer);
-        }
-        if (layer.style.backgroundImage.indexOf(url) < 0) layer.style.backgroundImage = 'url("' + url + '")';
-        applyBackgroundStyle(layer, meta);
+        const cfgNow = readConfig();
+        const globalOn = (cfgNow.effects || []).indexOf('chroma') >= 0;
+        const bgOn = !globalOn && Array.isArray(cfgNow.bgChroma) && cfgNow.bgChroma.indexOf('bg') >= 0;
+        const wantFilter = bgOn && document.getElementById('dsh-visual-fxdef') ? 'url(#' + FX_FILTER_BGONLY + ')' : '';
+        if (String(layer.style.filter || '') !== wantFilter) layer.style.filter = wantFilter;
       } catch (error) { /* ignore */ }
     };
+    /* 背景层暂时挂不上时排一次重试（不拆已有的层） */
+    let localBgRetryTimer = 0;
+    const scheduleBgRetry = (ms) => {
+      if (localBgRetryTimer) return;
+      localBgRetryTimer = window.setTimeout(() => {
+        localBgRetryTimer = 0;
+        try { ensureBackground(); } catch (error) { /* ignore */ }
+      }, ms || 400);
+    };
+    /* 第33棒重写：本地背景「导入后不生效」的主因是这一层太急——图还没从 IndexedDB 读出来
+       （或页面上另一个工厂实例还没读到）就判定「没有 url」并拆层。现在的规则：
+       ① 选的是本地背景、但 url 还没就绪 → 保持现场、排重试，绝不拆层；
+       ② 配置里指向的图不在了 → 退到最近导入的那张，并立刻把配置改对；
+       ③ 只有「明确选了别的（跟随本体 / 随包背景）」才允许拆层。 */
+    const ensureBackground = () => {
+      try {
+        const cfg = readConfig();
+        if (cfg.background !== 'local') {
+          const meta = (cfg.background && cfg.background !== 'none')
+            ? VISUAL_BACKGROUNDS.find((entry) => entry.id === cfg.background) : null;
+          const url = meta ? meta.full : '';
+          if (!url) {
+            const layer = document.getElementById('dsh-visual-bg');
+            if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
+            return;
+          }
+          mountBackgroundLayer(url, meta);
+          return;
+        }
+        /* 本地背景 */
+        const localId = cfg.localBg || '';
+        const known = localBg.list.some((row) => row.id === localId);
+        if (!localId || !known) {
+          /* 配置指着一张当前还没读到的图：可能是刚导入（IDB 里有、这个实例的列表还没刷新），
+             也可能是图被删了 / 换了机器。处理原则：重新读一次库、排队重试，
+             期间**不拆层、不改配置**——页面上可能还有另一个实例刚把层挂好，
+             老实例要是凭自己那份旧列表改写配置，就会把新图又顶回去（踩过）。 */
+          if (!localBg.loading) localBgLoad().catch(() => {});
+          scheduleBgRetry(500);
+          if (!localBg.list.length) return;
+          const newest = localBg.list.slice().sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))[0];
+          if (newest && localBg.urls[newest.id]) {
+            mountBackgroundLayer(localBg.urls[newest.id], localBg.meta[newest.id] || null);
+          }
+          return;
+        }
+        const url = localBg.urls[localId] || '';
+        if (!url) {
+          if (!localBg.loading) localBgLoad().catch(() => {});
+          scheduleBgRetry(500);
+          return;
+        }
+        mountBackgroundLayer(url, localBg.meta[localId] || null);
+      } catch (error) { /* ignore */ }
+    };
+    /* 一次性修正：本地背景以前一次都没真正上过墙，配置里留着的 backgroundSize 多半是
+       随包背景的旧档位、或者被 25 的下限卡住的值。第一次读到「选了本地背景、但大小偏小」
+       就归到 100（cover）。跑过一次以后不再动使用者自己调的值。 */
+    const fixLegacyLocalBgSize = () => {
+      try {
+        if (window.localStorage.getItem('dsh-exv-visual.bgsize.fix.v1')) return;
+        const cfg = readConfig();
+        if (cfg.background === 'local' && !(Number(cfg.backgroundSize) >= 60)) {
+          writeConfig(Object.assign(readConfig(), { backgroundSize: 100 }));
+        }
+        window.localStorage.setItem('dsh-exv-visual.bgsize.fix.v1', '1');
+      } catch (error) { /* ignore */ }
+    };
+    fixLegacyLocalBgSize();
     ensureBackground();
+    localBgLoad();
     window.addEventListener('resize', ensureBackground);
     window.setInterval(ensureBackground, 1500);
+    /* 排障口（第33棒）：Console 里敲 __DSH_EXV_VISUAL_BG__() 就能看到
+       配置、本地图列表、objectURL / 尺寸有没有回来、背景层在 DOM 的哪个位置、算出来的样式。
+       「导入了但没上墙」这类问题，一行就能定位到是配置、数据还是挂载。 */
+    window.__DSH_EXV_VISUAL_BG__ = () => {
+      try {
+        const cfg = readConfig();
+        const id = cfg.localBg || (localBg.list[0] && localBg.list[0].id) || '';
+        const layer = document.getElementById('dsh-visual-bg');
+        const root = document.getElementById('dsh-parallax');
+        const cs = layer ? getComputedStyle(layer) : null;
+        const rect = layer ? layer.getBoundingClientRect() : null;
+        return {
+          config: {
+            background: cfg.background,
+            localBg: cfg.localBg,
+            backgroundSize: cfg.backgroundSize,
+            backgroundX: cfg.backgroundX,
+            backgroundY: cfg.backgroundY,
+          },
+          localRows: localBg.list.map((row) => row.id + ' / ' + row.name),
+          currentId: id,
+          hasUrl: Boolean(localBg.urls[id]),
+          hasMeta: Boolean(localBg.meta[id]),
+          loading: Boolean(localBg.loading),
+          error: localBg.error,
+          parallax: Boolean(root),
+          layer: layer ? {
+            parent: layer.parentNode ? (layer.parentNode.className || layer.parentNode.id || '') : null,
+            order: layer.parentNode ? Array.prototype.indexOf.call(layer.parentNode.children, layer) : -1,
+            image: String(layer.style.backgroundImage || '').slice(0, 70),
+            size: layer.style.backgroundSize,
+            position: layer.style.backgroundPosition,
+            display: cs ? cs.display : '',
+            opacity: cs ? cs.opacity : '',
+            filter: String(layer.style.filter || ''),
+            rect: rect ? [Math.round(rect.width), Math.round(rect.height)] : null,
+          } : null,
+          effects: cfg.effects,
+          bgChroma: cfg.bgChroma,
+          bgChromaHold: cfg.bgChromaHold,
+        };
+      } catch (error) { return { error: String((error && error.message) || error) }; }
+    };
+
+    /* 第36棒：环境探针。非桌面环境（DSH Go 的 Android WebView、平板）出问题时，
+       让使用者只粘一条 Console 命令就够，不用再截图来回问：
+       __DSH_EXV_VISUAL_ENV__()  →  UA / 视口 / WebGL / backdrop-filter / mask-image /
+       localStorage / IndexedDB / 内存与核数 / 当前配置 / 视差层在不在 / 包注册成没成。 */
+    window.__DSH_EXV_VISUAL_ENV__ = () => {
+      const probe = (fn) => { try { return fn(); } catch (error) { return 'throw:' + String((error && error.message) || error).slice(0, 60); } };
+      const supports = (prop, value) => probe(() => (window.CSS && CSS.supports && CSS.supports(prop, value)) ? 'yes' : 'no');
+      return {
+        build: window.__DSH_EXV_VISUAL_BUILD__,
+        ua: probe(() => String(navigator.userAgent || '').slice(0, 180)),
+        viewport: probe(() => [window.innerWidth, window.innerHeight, window.devicePixelRatio || 1]),
+        canvas: probe(() => {
+          const c = document.createElement('canvas');
+          const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+          return gl ? 'webgl' : 'no-webgl';
+        }),
+        backdropFilter: supports('backdrop-filter', 'blur(1px)'),
+        maskImage: supports('mask-image', 'linear-gradient(90deg, #000, transparent)'),
+        localStorage: probe(() => { localStorage.setItem('dsh-exv-probe', '1'); localStorage.removeItem('dsh-exv-probe'); return 'ok'; }),
+        indexedDb: probe(() => (typeof indexedDB === 'undefined' ? 'no' : 'yes')),
+        deviceMemory: probe(() => navigator.deviceMemory || null),
+        cores: probe(() => navigator.hardwareConcurrency || null),
+        effects: probe(() => readConfig().effects),
+        chromaMode: probe(() => readConfig().chromaMode),
+        parallax: probe(() => Boolean(document.getElementById('dsh-parallax'))),
+        bootActive: probe(() => Boolean(window.__DSH_EXV_BOOT_ACTIVE__)),
+        packRegistered: probe(() => (window.__DSH_EXV_VISUAL_PACKS__ || []).some((pack) => pack && pack.id === 'dsh-exv-theme-visual')),
+      };
+    };
 
     /* 后效：先做一次启动安全回退，再按配置铺上；DOM 还没好就等 DOMContentLoaded */
     const fxWasReverted = fxReverted();
@@ -712,11 +1776,24 @@ window.__ModuleLoader__.load({
         const wantOverlay = on('edge') || on('grain') || on('crt');
         let filteredOn = false;
         Array.prototype.slice.call(document.body.children).forEach((el) => {
-          if (String(el.style && el.style.filter).indexOf('dsh-visual-fx') >= 0) filteredOn = true;
+          const f = String(el.style && el.style.filter);
+          /* 背景色差（bgonly）不算整页色差，否则看门狗会来回重放 */
+          if (f.indexOf('dsh-visual-fx') >= 0 && f.indexOf('bgonly') < 0) filteredOn = true;
         });
         const defsOn = Boolean(document.getElementById('dsh-visual-fxdef'));
         const boxOn = Boolean(document.getElementById('dsh-visual-fx'));
-        if (wantChroma !== (filteredOn && defsOn)) return false;
+        /* 镜头模式：色差挂在 backdrop 层上（不是 body 子元素的 filter），对账口径要分开算，
+           否则看门狗会把「没有整页 filter」当成不一致，每 1.5 秒重放一次。 */
+        const lensWanted = wantChroma && cfg.chromaMode === 'lens';
+        const lensOn = Boolean(document.getElementById(FX_LENS_ID));
+        if (lensWanted) {
+          if (!lensOn || !defsOn || filteredOn) return false;
+        } else if (wantChroma !== (filteredOn && defsOn)) {
+          return false;
+        }
+        const wantBgList = Array.isArray(cfg.bgChroma) ? cfg.bgChroma : [];
+        const wantBg = wantChroma ? [] : BG_CHROMA_LAYERS.filter((id) => wantBgList.indexOf(id) >= 0);
+        if (wantBg.join(',') !== fxBgChromaState().join(',')) return false;
         if (wantOverlay !== boxOn) return false;
         return true;
       } catch (error) { return true; }
@@ -732,7 +1809,7 @@ window.__ModuleLoader__.load({
     /* 手动兜底：Console 里 __DSH_EXV_FX_RESET__() 立刻把所有后效关掉 */
     window.__DSH_EXV_FX_RESET__ = () => {
       try {
-        writeConfig(Object.assign(readConfig(), { effects: [] }));
+        writeConfig(Object.assign(readConfig(), { effects: [], bgChroma: [], bgChromaHold: [] }));
         applyEffects();
         fxClearStray(null);
       } catch (error) { /* ignore */ }
@@ -740,10 +1817,20 @@ window.__ModuleLoader__.load({
     };
 
     const registry = window.__DSH_EXV_VISUAL_PACKS__ = window.__DSH_EXV_VISUAL_PACKS__ || [];
-    const packEntry = {
-      id: 'dsh-exv-theme-visual',
-      title: '视觉增强包',
-      sections: [{
+    /* 设置页的四段内容。第33棒改成「每次渲染重算」：
+       本地背景那张卡的缩略图 / 文件名是运行时才有的（objectURL + 解码出来的尺寸），
+       写死一份常量的话，导入完再打开面板它还是旧的。 */
+    const visualSections = () => {
+      const cfgNow = readConfig();
+      const localId = cfgNow.localBg || (localBg.list[0] && localBg.list[0].id) || '';
+      const localThumb = localBg.urls[localId] || '';
+      const localHit = localBg.list.find((row) => row.id === localId);
+      const localName = (localBg.meta[localId] && localBg.meta[localId].name) || (localHit && localHit.name) || '';
+      const localError = localBg.error;
+      const fit = bgFitOf(cfgNow);
+      const isLocal = cfgNow.background === 'local';
+      const hasPackaged = !isLocal && Boolean(cfgNow.background) && cfgNow.background !== 'none';
+      return [{
         id: 'boot',
         title: '开场动画',
         rows: [
@@ -762,11 +1849,32 @@ window.__ModuleLoader__.load({
               { id: 'edge', label: '溢光' },
               { id: 'grain', label: '颗粒' },
               { id: 'crt', label: 'CRT' },
-              { id: 'halo', label: '光晕' },
+              { id: 'halo', label: '光晕', hint: '整屏像素级「脏玻璃」横向拉丝：只拉高光，正文区域不参与' },
               { id: 'vignette', label: '暗角' },
             ],
           },
           { type: 'segmented', key: 'chromaLevel', label: '色差强度', options: [{ id: 'soft', label: '弱' }, { id: 'std', label: '标准' }, { id: 'strong', label: '强' }] },
+          { type: 'segmented', key: 'chromaMode', label: '色差位移模式', options: [{ id: 'page', label: '整页' }, { id: 'lens', label: '镜头感' }] },
+          { type: 'hint', text: '镜头感：位移距离按屏幕横向坐标变化——中间（40%~60%）整块不色差，越靠两侧越强，到边缘满色差，做出镜头纵深。做法是「一条静态色差 + 一层横向遮罩」，没有逐像素位移，但仍然多一遍全屏取样，比「整页」吃性能；卡就切回整页。' },
+          {
+            type: 'lamps',
+            key: 'bgChroma',
+            label: '独立色差管理',
+            /* 防冲（第33棒）：和上面的「色差」灯互斥。整页色差开着时这一排变暗、点不动，
+               选择被收进暂存，关掉整页色差后自动恢复（见配置里的 bgChromaHold）。 */
+            disabled: (values) => Boolean(values && Array.isArray(values.effects) && values.effects.indexOf('chroma') >= 0),
+            disabledHint: '整页色差开着时这里暂不生效（两组互斥，避免两层色边叠加）。关掉上面的「色差」灯后，这里的选择会自动恢复。',
+            options: [
+              { id: 'bg', label: '背景图', hint: '本体背景图 + 增强包背景（含本地图）' },
+              { id: 'grid', label: '格阵' },
+              { id: 'rain', label: '代码雨' },
+              { id: 'live2d', label: '主人物' },
+              { id: 'logos', label: 'LOGO' },
+            ],
+          },
+          { type: 'hint', text: '独立色差管理：每盏灯只拆对应那层，界面本身保持锐利。位移按整页色差背景档的 0.6 倍收（只动背景时观感更明显），强度仍跟上面三档。' },
+          { type: 'hint', text: '两组色差互斥：开整页色差时，独立色差的灯会收起并暂存，画面只剩整套；关掉整页色差后自动恢复，不用重新点。' },
+          { type: 'hint', text: '光晕 = 一层全屏「脏玻璃」像素滤镜：只有画面里的小亮点（接近白的高光）会被沿水平方向拉成亮带，光源本身不会被盖住；文字、细直线、大块深色/主色面板会被剔除或压低（阈值 + 形态学腐蚀 + 大面积梯度压制），正文区域则整块不参与。慢机器上会自动降低强度，实在跑不动会自己关掉（Console 的 __DSH_EXV_FX_LOG__ 里留一条记录）。' },
           { type: 'hint', text: '毛玻璃会被视差后效禁用,如欲恢复请禁用视差后效.' },
           fxWasReverted
             ? { type: 'hint', text: '上次开机时色差没能正常渲染，已经自动把色差熄掉（其它灯没动，防黑屏）。确认没问题可以把色差重新打开。' }
@@ -780,7 +1888,12 @@ window.__ModuleLoader__.load({
             type: 'cards',
             key: 'background',
             label: '超高清背景',
-            options: [{ id: 'none', label: '跟随本体' }],
+            /* 3.0beta：本地背景也有自己的一张卡（以前只能靠导入顺手写配置，选过就找不回来）。
+               卡上的缩略图就是导入的那张原图，悬停 / 选中会缓慢平移。 */
+            options: [
+              { id: 'none', label: '跟随本体' },
+              { id: 'local', label: '本地背景', thumb: localThumb || undefined, local: true },
+            ],
             folders: [{
               id: 'bf3',
               label: 'Battlefield 3 · 4K',
@@ -788,51 +1901,115 @@ window.__ModuleLoader__.load({
               options: VISUAL_BACKGROUNDS.map((entry) => ({ id: entry.id, label: entry.label, thumb: entry.thumb })),
             }],
           },
-          { type: 'slider', key: 'backgroundSize', label: '背景大小', min: 100, max: 300, unit: '%', hideValue: true },
           {
-            type: 'slider', key: 'backgroundX', label: '水平位置', min: -100, max: 100, unit: '', hideValue: true,
-            disabled: (values) => bgAxisRoom(values, 'x') <= 1,
-            disabledHint: '这个方向已无移动余地（边界不可见）',
+            type: 'file',
+            key: 'localBg',
+            label: '本地背景图',
+            accept: 'image/*',
+            button: '选择图片',
+            note: (values) => {
+              const cfg = values || {};
+              const id = cfg.localBg || (localBg.list[0] && localBg.list[0].id) || '';
+              const meta = localBg.meta[id];
+              const hit = localBg.list.find((row) => row.id === id);
+              if (localBg.error) return localBg.error;
+              if (!id) return '只留一张；再选一张会直接替换';
+              const name = (meta && meta.name) || (hit && hit.name) || '';
+              return meta ? (name + ' · ' + meta.w + '×' + meta.h) : (name || '已选择');
+            },
+            pick: (files) => localBgImport(files),
+            clear: () => localBgClear(),
           },
-          {
-            type: 'slider', key: 'backgroundY', label: '垂直位置', min: -100, max: 100, unit: '', hideValue: true,
-            disabled: (values) => bgAxisRoom(values, 'y') <= 1,
-            disabledHint: '这个方向已无移动余地（边界不可见）',
-          },
-          { type: 'hint', text: '不裁切：最小（100%）就是短边刚好填满视口，只允许继续放大；位置滑条是在放大后多出来的画面里移动「相机」，到边就到头，所以怎么滑都看不到图片边界。某一方向没有余量时对应滑条会禁用。选中的背景盖在本体背景图之上（仍在网格 / 代码雨 / 主人物之下），并禁用本体「样式 / 背景」的卡片；呼吸等其它参数仍走本体。' },
-        ],
+          !localId && !localError
+            ? { type: 'hint', text: '还没有本地图：先点「选择图片」，导入后会自动切到「本地背景」这张卡（只留一张，再选一张就是替换）。' }
+            : null,
+          localError ? { type: 'hint', text: localError } : null,
+          localName
+            ? { type: 'hint', text: '当前本地图：' + localName + '。原文件直接存本机（不压图、不上传），换台机器需要重新导入。' }
+            : null,
+          /* 只有「本地背景」才有对齐五档 —— 和本体一致：本体随包背景也没有这些选项 */
+          ...(isLocal ? [
+            { type: 'segmented', key: 'backgroundFit', label: '对齐方式', options: VISUAL_BG_FIT_OPTIONS, live: true },
+            { type: 'hint', text: '填充 = 铺满裁边；适应 = 整张图可见（留黑边）；拉伸 = 拉满；平铺 = 原尺寸重复；居中 = 原图居中（下面可以再调大小和位置）。和本体「自定义壁纸对齐」是同一套。' },
+            ...(fit === 'center' ? [
+              { type: 'slider', key: 'backgroundSize', label: '背景大小', min: 10, max: 300, unit: '%', live: true, defaultValue: 100 },
+              { type: 'slider', key: 'backgroundX', label: '水平位置', min: -100, max: 100, unit: '', live: true, defaultValue: 0 },
+              { type: 'slider', key: 'backgroundY', label: '垂直位置', min: -100, max: 100, unit: '', live: true, defaultValue: 0 },
+              { type: 'hint', text: '位置是相对屏幕中心挪动的百分比（100 = 一个屏幕宽 / 高）；拖动即时生效，行首的圆形箭头恢复默认。' },
+            ] : []),
+          ] : []),
+          /* 随包背景：沿用原来的相机模型（100–300%，位置在溢出画面里移，没余量时滑条禁用） */
+          ...(hasPackaged ? [
+            { type: 'slider', key: 'backgroundSize', label: '背景大小', min: 100, max: 300, unit: '%', live: true, defaultValue: 100 },
+            {
+              type: 'slider', key: 'backgroundX', label: '水平位置', min: -100, max: 100, unit: '', live: true, defaultValue: 0,
+              disabled: (values) => bgAxisRoom(values, 'x') <= 1,
+              disabledHint: '这个方向已无移动余地（边界不可见）',
+            },
+            {
+              type: 'slider', key: 'backgroundY', label: '垂直位置', min: -100, max: 100, unit: '', live: true, defaultValue: 0,
+              disabled: (values) => bgAxisRoom(values, 'y') <= 1,
+              disabledHint: '这个方向已无移动余地（边界不可见）',
+            },
+            { type: 'hint', text: '不裁切：100% 就是短边刚好填满视口，只允许继续放大；位置是在放大后多出来的画面里移动「相机」，到边就到头，所以怎么滑都看不到图片边界。某一方向没有余量时对应滑条会禁用。' },
+          ] : []),
+          ...(!isLocal && !hasPackaged ? [
+            { type: 'hint', text: '跟随本体背景：不占用增强包的背景层，背景大小 / 位置也不生效。想自己调就选上面一张（或导入本地图）。' },
+          ] : []),
+          { type: 'hint', text: '选中的背景盖在本体背景图之上（仍在网格 / 代码雨 / 主人物之下），并禁用本体「样式 / 背景」的卡片；背景亮度、位移呼吸、视差仍走本体。' },
+        ].filter(Boolean),
       }, {
         id: 'accent',
         title: '主色',
         rows: [
           { type: 'switch', key: 'palette', label: '接管主色（无极调色）' },
-          { type: 'slider', key: 'hue', label: '色相', min: 0, max: 360, unit: '°', variant: 'hue' },
-          { type: 'slider', key: 'sat', label: '饱和度', min: 30, max: 100, unit: '%' },
-          { type: 'slider', key: 'light', label: '明度', min: 35, max: 85, unit: '%' },
+          { type: 'slider', key: 'hue', label: '色相', min: 0, max: 360, unit: '°', variant: 'hue', defaultValue: 180 },
+          { type: 'slider', key: 'sat', label: '饱和度', min: 30, max: 100, unit: '%', defaultValue: 100 },
+          { type: 'slider', key: 'light', label: '明度', min: 35, max: 85, unit: '%', defaultValue: 50 },
           { type: 'swatch', key: 'palette', label: '当前颜色', color: (values) => paletteHex(values), text: (values) => paletteNote(values) },
           { type: 'preview', key: 'palette', label: '预览', color: (values) => paletteHex(values) },
           { type: 'hint', text: '颜色直接写进主题主色 theme.accent，和本体一样重启 DSH 后生效。接管期间本体「样式 / 主题色」的 6 张色卡会被禁用。' },
         ],
-      }],
+      }];
+    };
+    const packEntry = {
+      id: 'dsh-exv-theme-visual',
+      title: '视觉增强包',
+      get sections() { return visualSections(); },
       /* 声明接管：打开无极调色后，本体的 theme.accent 设置项由这里负责 */
       get overrides() {
         const cfg = readConfig();
         const map = {};
         if (cfg.palette) map['theme.accent'] = '无极调色';
         if (cfg.background && cfg.background !== 'none') map['background.preset'] = '超高清背景卡片';
+        if (cfg.background === 'local') map['background.preset'] = '本地背景';
         return Object.keys(map).length ? map : undefined;
       },
       get: () => readConfig(),
+      /* 草稿归一（基座 3.0beta 的 normalize 钩子）：点灯的那一刻就把互斥规则算好，
+         看到的就是最终结果，不用等「应用」才发现两个设置打架。 */
+      normalize: (values) => interlockChroma(Object.assign({}, values)),
+      /* 预设快照：新功能（背景色差等）照常进快照，唯独「本地图片」是本机资产，不进预设——
+         换台机器没有这张图，留着 'local' 只会变成一张空背景。 */
+      getForPreset: () => {
+        const cfg = interlockChroma(readConfig());
+        if (cfg.background !== 'local') return cfg;
+        return Object.assign({}, cfg, { background: 'none', localBg: '' });
+      },
       set: (patch) => {
         const incoming = patch && typeof patch === 'object' ? patch : {};
         const reset = incoming.__reset === true;
-        const next = Object.assign(readConfig(), incoming);
-        delete next.__reset;
+        const merged = Object.assign(readConfig(), incoming);
+        delete merged.__reset;
+        /* 防冲：写盘前统一走一次互斥归一，读写两头保证「整页色差 / 独立色差」不会同时为真 */
+        const next = interlockChroma(merged);
         writeConfig(next);
         if (Object.prototype.hasOwnProperty.call(incoming, 'background')
+          || Object.prototype.hasOwnProperty.call(incoming, 'backgroundFit')
           || Object.prototype.hasOwnProperty.call(incoming, 'backgroundSize')
           || Object.prototype.hasOwnProperty.call(incoming, 'backgroundX')
           || Object.prototype.hasOwnProperty.call(incoming, 'backgroundY')
+          || Object.prototype.hasOwnProperty.call(incoming, 'localBg')
           || reset) ensureBackground();
         if (reset || Object.prototype.hasOwnProperty.call(incoming, 'palette')
           || Object.prototype.hasOwnProperty.call(incoming, 'hue')
@@ -841,7 +2018,9 @@ window.__ModuleLoader__.load({
           applyPaletteToBase(next);
         }
         if (reset || Object.prototype.hasOwnProperty.call(incoming, 'effects')
-          || Object.prototype.hasOwnProperty.call(incoming, 'chromaLevel')) applyEffects();
+          || Object.prototype.hasOwnProperty.call(incoming, 'chromaLevel')
+          || Object.prototype.hasOwnProperty.call(incoming, 'bgChroma')
+          || Object.prototype.hasOwnProperty.call(incoming, 'bgChromaHold')) applyEffects();
       },
       defaults: () => Object.assign(defaultConfig(), { __reset: true }),
     };
@@ -883,7 +2062,7 @@ window.__ModuleLoader__.load({
        它们由宿主元素按同一套坐标叠在上层，鲸鱼的悬停动画因此保留。
        文字路径由本机 Borda-Medium 生成；HARNESS 是矩形挖字（evenodd），
        透明字露出底下背景，和原 wordmark 的白底黑字同构。 */
-    const HERO_LOCKUP_SVG = "<svg class=\"dsh-exv-lockup\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"384.00 38.056 1152.00 419.855\" aria-hidden=\"true\"><defs><filter id=\"dsh-hero-fx\" x=\"-60%\" y=\"-80%\" width=\"220%\" height=\"260%\" color-interpolation-filters=\"sRGB\"><feComponentTransfer in=\"SourceAlpha\" result=\"opaque\"><feFuncA type=\"linear\" slope=\"8\" intercept=\"-3\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0\" result=\"r0\"/><feOffset in=\"r0\" dx=\"1.6000\" dy=\"0\" result=\"r1\"/><feComposite in=\"r1\" in2=\"opaque\" operator=\"in\" result=\"r2\"/><feComponentTransfer in=\"r2\" result=\"r3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0\" result=\"b0\"/><feOffset in=\"b0\" dx=\"-1.6000\" dy=\"0\" result=\"b1\"/><feComposite in=\"b1\" in2=\"opaque\" operator=\"in\" result=\"b2\"/><feComponentTransfer in=\"b2\" result=\"b3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"6.0000\" result=\"g1\"/><feComponentTransfer in=\"g1\" result=\"g1a\"><feFuncA id=\"dsh-glow-1\" type=\"linear\" slope=\"0.80\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"24.0000\" result=\"g2\"/><feComponentTransfer in=\"g2\" result=\"g2a\"><feFuncA id=\"dsh-glow-2\" type=\"linear\" slope=\"0.38\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"52.0000 2.0000\" result=\"g3\"/><feComponentTransfer in=\"g3\" result=\"g3a\"><feFuncA id=\"dsh-glow-3\" type=\"linear\" slope=\"0.26\"/></feComponentTransfer><feBlend in=\"r3\" in2=\"SourceGraphic\" mode=\"screen\" result=\"s1\"/><feBlend in=\"b3\" in2=\"s1\" mode=\"screen\" result=\"s2\"/><feBlend in=\"g1a\" in2=\"s2\" mode=\"screen\" result=\"s3\"/><feBlend in=\"g2a\" in2=\"s3\" mode=\"screen\" result=\"s4\"/><feBlend in=\"g3a\" in2=\"s4\" mode=\"screen\" result=\"final\"/><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.85\" numOctaves=\"2\" seed=\"7\" stitchTiles=\"stitch\" result=\"noise\"/><feColorMatrix in=\"noise\" type=\"saturate\" values=\"0\" result=\"noiseGray\"/><feComponentTransfer in=\"noiseGray\" result=\"grain\"><feFuncA type=\"linear\" slope=\"0.55\"/></feComponentTransfer><feComposite in=\"grain\" in2=\"g2a\" operator=\"in\" result=\"grainMasked\"/><feBlend in=\"grainMasked\" in2=\"final\" mode=\"screen\" result=\"grainFinal\"/></filter><filter id=\"dsh-whale-fx\" x=\"-60%\" y=\"-80%\" width=\"220%\" height=\"260%\" color-interpolation-filters=\"sRGB\"><feComponentTransfer in=\"SourceAlpha\" result=\"opaque\"><feFuncA type=\"linear\" slope=\"8\" intercept=\"-3\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0\" result=\"r0\"/><feOffset in=\"r0\" dx=\"0.1795\" dy=\"0\" result=\"r1\"/><feComposite in=\"r1\" in2=\"opaque\" operator=\"in\" result=\"r2\"/><feComponentTransfer in=\"r2\" result=\"r3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0\" result=\"b0\"/><feOffset in=\"b0\" dx=\"-0.1795\" dy=\"0\" result=\"b1\"/><feComposite in=\"b1\" in2=\"opaque\" operator=\"in\" result=\"b2\"/><feComponentTransfer in=\"b2\" result=\"b3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"0.6732\" result=\"g1\"/><feComponentTransfer in=\"g1\" result=\"g1a\"><feFuncA type=\"linear\" slope=\"0.80\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"2.6928\" result=\"g2\"/><feComponentTransfer in=\"g2\" result=\"g2a\"><feFuncA type=\"linear\" slope=\"0.38\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"5.8344 0.2244\" result=\"g3\"/><feComponentTransfer in=\"g3\" result=\"g3a\"><feFuncA type=\"linear\" slope=\"0.26\"/></feComponentTransfer><feBlend in=\"r3\" in2=\"SourceGraphic\" mode=\"screen\" result=\"s1\"/><feBlend in=\"b3\" in2=\"s1\" mode=\"screen\" result=\"s2\"/><feBlend in=\"g1a\" in2=\"s2\" mode=\"screen\" result=\"s3\"/><feBlend in=\"g2a\" in2=\"s3\" mode=\"screen\" result=\"s4\"/><feBlend in=\"g3a\" in2=\"s4\" mode=\"screen\" result=\"final\"/></filter></defs><g fill=\"currentColor\"><g class=\"dsh-exv-piece\" data-ox=\"-0.9133\" data-oy=\"0.4072\" data-dist=\"26.55\" data-phase=\"0.4332\" transform=\"translate(574.583 421.159) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M69.68,24.81 L24.32,24.81 L17.52,24.81 L0.00,24.81 L24.81,0.00 L53.28,0.00 L53.28,0.00 L97.91,0.00 L73.10,24.81 L69.68,24.81 L69.68,24.81 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"-0.9860\" data-oy=\"-0.1665\" data-dist=\"31.72\" data-phase=\"0.5266\" transform=\"translate(384.000 142.089) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M0.00,0.00 L18.01,0.00 L24.81,0.00 L70.18,0.00 L73.59,0.00 L98.40,24.81 L41.28,24.81 L24.81,24.81 L24.81,98.50 L0.00,98.50 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"-0.9860\" data-oy=\"0.1665\" data-dist=\"31.72\" data-phase=\"0.4734\" transform=\"translate(384.000 312.060) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M24.81,0.00 L24.81,73.69 L41.28,73.69 L41.28,73.70 L98.38,73.70 L73.59,98.50 L41.28,98.50 L24.81,98.50 L0.00,98.50 L0.00,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"-1.0000\" data-oy=\"-0.0000\" data-dist=\"28.96\" data-phase=\"0.5000\" transform=\"translate(461.175 282.128) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M0.00,0.00 L7.17,0.00 L40.30,0.00 L46.18,0.00 L47.47,0.00 L53.35,0.00 L86.49,0.00 L93.65,0.00 L105.71,12.06 L93.65,24.12 L86.49,24.12 L53.35,24.12 L47.47,24.12 L46.18,24.12 L40.30,24.12 L7.17,24.12 L0.00,24.12 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"-0.9133\" data-oy=\"-0.4073\" data-dist=\"26.55\" data-phase=\"0.5668\" transform=\"translate(574.583 142.089) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M53.28,24.81 L24.81,24.81 L0.00,0.00 L17.52,0.00 L24.32,0.00 L40.79,0.00 L40.79,0.00 L73.10,0.00 L97.89,24.79 L53.28,24.79 L53.28,24.81 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"0.9281\" data-oy=\"0.3722\" data-dist=\"26.55\" data-phase=\"0.0607\" transform=\"translate(1205.385 409.099) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M44.61,0.00 L73.08,0.00 L97.89,24.81 L80.37,24.81 L73.57,24.81 L57.10,24.81 L57.10,24.81 L24.79,24.81 L0.00,0.02 L44.61,0.02 L44.61,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"0.9694\" data-oy=\"0.2454\" data-dist=\"32.00\" data-phase=\"0.0395\" transform=\"translate(1391.052 409.099) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M44.61,0.00 L73.08,0.00 L97.89,24.81 L80.37,24.81 L73.57,24.81 L57.10,24.81 L57.10,24.81 L24.79,24.81 L0.00,0.02 L44.61,0.02 L44.61,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"0.9281\" data-oy=\"-0.3723\" data-dist=\"26.55\" data-phase=\"0.9393\" transform=\"translate(1205.355 154.149) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M28.22,0.00 L73.59,0.00 L80.39,0.00 L97.91,0.00 L73.10,24.81 L44.62,24.81 L44.62,24.81 L0.00,24.81 L24.81,0.00 L28.22,0.00 L28.22,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"0.9694\" data-oy=\"-0.2454\" data-dist=\"32.00\" data-phase=\"0.9605\" transform=\"translate(1391.023 154.149) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M28.22,0.00 L73.59,0.00 L80.39,0.00 L97.91,0.00 L73.10,24.81 L44.62,24.81 L44.62,24.81 L0.00,24.81 L24.81,0.00 L28.22,0.00 L28.22,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"0.7831\" data-oy=\"0.6219\" data-dist=\"19.19\" data-phase=\"0.1068\" transform=\"translate(942.616 282.957) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M23.01,0.00 L133.01,110.00 L86.99,110.00 L0.00,23.01 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"-0.7856\" data-oy=\"-0.6187\" data-dist=\"19.21\" data-phase=\"0.6062\" transform=\"translate(779.737 154.149) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M0.00,0.00 L46.01,0.00 L133.01,86.99 L110.00,110.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"-0.7083\" data-oy=\"0.7059\" data-dist=\"19.93\" data-phase=\"0.3753\" transform=\"translate(779.737 334.131) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M75.45,0.00 L121.54,0.00 L46.09,75.44 L0.00,75.44 L75.45,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" data-ox=\"0.7071\" data-oy=\"-0.7071\" data-dist=\"19.90\" data-phase=\"0.8750\" transform=\"translate(959.585 154.579) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M75.45,0.00 L121.54,0.00 L46.09,75.44 L0.00,75.44 L75.45,0.00 Z\"/></g></g></g><path d=\"M717.2201944248335 260.54529843725635V342.90049855531316H755.8966365543506C758.8248214474371 342.90049855531316 760.1669061901017 342.29046003592015 762.2410371560379 340.2163290699839L772.6116919857192 329.8456742403027C774.4418075438982 328.1375663860022 775.2958614710484 325.9414277161874 775.2958614710484 323.37926593473674V277.0163384608677C775.2958614710484 274.45417667941706 774.4418075438982 272.25803800960216 772.6116919857192 270.54993015530175L762.2410371560379 260.17927532562055C760.1669061901017 258.1051443596843 758.7028137435584 257.4951058402913 755.8966365543506 257.4951058402913H720.14837931792ZM765.291229753003 275.4302383104459C766.1452836801532 276.2842922375961 766.6333144956676 277.3823615725035 766.6333144956676 278.48043090741095V321.9151734881935C766.6333144956676 323.01324282310094 766.1452836801532 324.11131215800833 765.291229753003 324.96536608515856L756.5066750737436 333.62791306053936C755.6526211465934 334.4819669876896 754.6765595155646 334.8479900993254 753.3344747729 334.8479900993254H725.8827414002143V265.54761429627905H753.3344747729C754.6765595155646 265.54761429627905 755.6526211465934 265.91363740791485 756.5066750737436 266.7676913350651Z M806.6518413678493 257.4951058402913C803.8456641786415 257.4951058402913 802.3815717320982 258.1051443596843 800.307440766162 260.17927532562055L795.3051249071393 265.18159118464325C793.4750093489603 267.0117067428223 792.62095542181 269.0858377087585 792.62095542181 271.64799949020914V328.74760490539524C792.62095542181 331.30976668684593 793.4750093489603 333.38389765278214 795.3051249071393 335.2140132109612L800.307440766162 340.2163290699839C802.5035794359768 342.4124677397987 803.7236564747628 342.90049855531316 806.6518413678493 342.90049855531316H839.4719137111935L842.5221063081585 339.8503059583481V334.8479900993254H809.2140031493C807.8719184066354 334.8479900993254 806.8958567756065 334.4819669876896 806.0418028484563 333.62791306053936L802.6255871398555 330.2116973519385C801.7715332127052 329.35764342478825 801.2835023971908 328.25957408988086 801.2835023971908 327.1615047549734V304.2240564257961H835.5676671870782V296.17154796980833H801.2835023971908V273.23409964063103C801.2835023971908 272.1360303057236 801.7715332127052 271.03796097081613 802.6255871398555 270.18390704366595L806.0418028484563 266.7676913350651C806.8958567756065 265.91363740791485 807.8719184066354 265.54761429627905 809.2140031493 265.54761429627905H842.5221063081585V260.54529843725635L839.4719137111935 257.4951058402913H806.6518413678493Z M871.3159244235088 257.4951058402913C868.509747234301 257.4951058402913 867.0456547877577 258.1051443596843 864.9715238218215 260.17927532562055L859.9692079627988 265.18159118464325C858.1390924046198 267.0117067428223 857.2850384774695 269.0858377087585 857.2850384774695 271.64799949020914V328.74760490539524C857.2850384774695 331.30976668684593 858.1390924046198 333.38389765278214 859.9692079627988 335.2140132109612L864.9715238218215 340.2163290699839C867.1676624916363 342.4124677397987 868.3877395304223 342.90049855531316 871.3159244235088 342.90049855531316H904.1359967668529L907.186189363818 339.8503059583481V334.8479900993254H873.8780862049595C872.5360014622948 334.8479900993254 871.559939831266 334.4819669876896 870.7058859041158 333.62791306053936L867.289670195515 330.2116973519385C866.4356162683647 329.35764342478825 865.9475854528503 328.25957408988086 865.9475854528503 327.1615047549734V304.2240564257961H900.2317502427377V296.17154796980833H865.9475854528503V273.23409964063103C865.9475854528503 272.1360303057236 866.4356162683647 271.03796097081613 867.289670195515 270.18390704366595L870.7058859041158 266.7676913350651C871.559939831266 265.91363740791485 872.5360014622948 265.54761429627905 873.8780862049595 265.54761429627905H907.186189363818V260.54529843725635L904.1359967668529 257.4951058402913H871.3159244235088Z M923.7792370913079 260.54529843725635V342.90049855531316H932.4417840666887V306.42019509561095H963.4317408518539C966.2379180410617 306.42019509561095 967.7020104876049 305.81015657621793 969.7761414535412 303.7360256102817L974.7784573125639 298.73370975125897C976.6085728707429 297.02560189695856 977.4626267978931 294.8294632271437 977.4626267978931 292.267301445693V271.64799949020914C977.4626267978931 269.0858377087585 976.6085728707429 267.0117067428223 974.7784573125639 265.18159118464325L969.7761414535412 260.17927532562055C967.7020104876049 258.1051443596843 966.2379180410617 257.4951058402913 963.4317408518539 257.4951058402913H926.829429688273ZM967.4579950798477 270.18390704366595C968.3120490069979 271.03796097081613 968.8000798225123 272.1360303057236 968.8000798225123 273.23409964063103V290.6812012952712C968.8000798225123 291.9012783340572 968.3120490069979 292.9993476689647 967.4579950798477 293.85340159611485L964.0417793712468 297.14760960083714C963.1877254440966 298.0016635279874 962.2116638130678 298.3676866396232 960.8695790704031 298.3676866396232H932.4417840666887V265.54761429627905H960.8695790704031C962.2116638130678 265.54761429627905 963.1877254440966 265.91363740791485 964.0417793712468 266.7676913350651Z M1008.9406143985726 257.4951058402913C1005.4023909860932 257.4951058402913 1003.6942831317928 258.1051443596843 1000.8881059425848 261.0333292527707L993.8116591176259 267.9877683738511C991.3715050400539 270.54993015530175 990.5174511129036 272.624061121238 990.5174511129036 276.52830764535327V283.84876987806945C990.5174511129036 287.87502410606334 991.8595358555683 289.9491550719996 994.9097284525334 291.5352552224214L1033.5861705820505 311.30050325075507C1035.6603015479866 312.39857258566246 1036.758370882894 313.8626650322057 1036.758370882894 315.936795998142V323.5012736386153C1036.758370882894 325.08737378903714 1036.1483323635011 326.4294585317018 1034.8062476208365 327.7715432743664L1029.5599163540564 333.01787454114634C1028.3398393152704 334.23795157993237 1026.7537391648486 334.8479900993254 1024.9236236066697 334.8479900993254H990.5174511129036V340.4603444777411L993.0796128943543 342.90049855531316H1024.9236236066697C1029.3159009462993 342.90049855531316 1032.8541243587788 341.55841381264855 1035.6603015479866 338.7522366234407L1040.9066328147665 333.5059053566608C1043.9568254117316 330.4557127596957 1045.4209178582748 327.1615047549734 1045.4209178582748 323.5012736386153V315.81478829426334C1045.4209178582748 310.69046473136206 1042.8587560768242 306.78621820724675 1037.734432513923 304.2240564257961L1002.2301906852495 286.1669162517629C1000.1560597193132 285.19085462073406 999.1799980882844 283.72676217419087 999.1799980882844 281.7746389121332V277.0163384608677C999.1799980882844 275.4302383104459 999.7900366076774 274.0881535677812 1001.1321213503421 272.7460688251166L1006.378452617122 267.3777298544581C1007.4765219520294 266.15765281567207 1009.0626221024512 265.54761429627905 1011.0147453645089 265.54761429627905H1041.5166713341596V259.93525991786333L1038.954509552709 257.4951058402913H1008.9406143985726Z M1074.3367436775038 257.4951058402913C1071.5305664882958 257.4951058402913 1070.0664740417526 258.1051443596843 1067.9923430758163 260.17927532562055L1062.9900272167936 265.18159118464325C1061.1599116586146 267.0117067428223 1060.3058577314644 269.0858377087585 1060.3058577314644 271.64799949020914V328.74760490539524C1060.3058577314644 331.30976668684593 1061.1599116586146 333.38389765278214 1062.9900272167936 335.2140132109612L1067.9923430758163 340.2163290699839C1070.1884817456312 342.4124677397987 1071.4085587844172 342.90049855531316 1074.3367436775038 342.90049855531316H1107.1568160208478L1110.207008617813 339.8503059583481V334.8479900993254H1076.8989054589545C1075.5568207162898 334.8479900993254 1074.580759085261 334.4819669876896 1073.7267051581107 333.62791306053936L1070.3104894495098 330.2116973519385C1069.4564355223597 329.35764342478825 1068.9684047068451 328.25957408988086 1068.9684047068451 327.1615047549734V304.2240564257961H1103.2525694967326V296.17154796980833H1068.9684047068451V273.23409964063103C1068.9684047068451 272.1360303057236 1069.4564355223597 271.03796097081613 1070.3104894495098 270.18390704366595L1073.7267051581107 266.7676913350651C1074.580759085261 265.91363740791485 1075.5568207162898 265.54761429627905 1076.8989054589545 265.54761429627905H1110.207008617813V260.54529843725635L1107.1568160208478 257.4951058402913H1074.3367436775038Z M1139.0008267331632 257.4951058402913C1136.1946495439552 257.4951058402913 1134.730557097412 258.1051443596843 1132.6564261314757 260.17927532562055L1127.654110272453 265.18159118464325C1125.823994714274 267.0117067428223 1124.9699407871237 269.0858377087585 1124.9699407871237 271.64799949020914V328.74760490539524C1124.9699407871237 331.30976668684593 1125.823994714274 333.38389765278214 1127.654110272453 335.2140132109612L1132.6564261314757 340.2163290699839C1134.8525648012906 342.4124677397987 1136.0726418400766 342.90049855531316 1139.0008267331632 342.90049855531316H1171.8208990765072L1174.8710916734724 339.8503059583481V334.8479900993254H1141.5629885146138C1140.2209037719492 334.8479900993254 1139.2448421409204 334.4819669876896 1138.39078821377 333.62791306053936L1134.9745725051691 330.2116973519385C1134.120518578019 329.35764342478825 1133.6324877625045 328.25957408988086 1133.6324877625045 327.1615047549734V304.2240564257961H1167.916652552392V296.17154796980833H1133.6324877625045V273.23409964063103C1133.6324877625045 272.1360303057236 1134.120518578019 271.03796097081613 1134.9745725051691 270.18390704366595L1138.39078821377 266.7676913350651C1139.2448421409204 265.91363740791485 1140.2209037719492 265.54761429627905 1141.5629885146138 265.54761429627905H1174.8710916734724V260.54529843725635L1171.8208990765072 257.4951058402913H1139.0008267331632Z M1191.586147104841 260.54529843725635V342.90049855531316H1200.3707017841004V312.5205802895411L1207.325140905181 304.4680718335533L1241.365290287311 342.90049855531316H1244.7815059959119L1248.685752520027 339.1182597350765L1212.9374952835965 298.0016635279874L1244.7815059959119 261.27734466052794L1240.9992671756752 257.4951058402913H1237.5830514670743L1200.3707017841004 299.7097713822878V257.4951058402913H1194.636339701806Z\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linejoin=\"round\"/><path d=\"M622.45356 40.34280025706942V102.08910025706942H651.451452C653.646876 102.08910025706942 654.6531120000001 101.63172025706942 656.208204 100.07662825706942L663.9836640000001 92.30116825706942C665.355804 91.02050425706942 665.996136 89.37393625706942 665.996136 87.45294025706941V52.692060257069414C665.996136 50.77106425706942 665.355804 49.12449625706942 663.9836640000001 47.843832257069415L656.208204 40.06837225706942C654.6531120000001 38.51328025706942 653.5554000000001 38.05590025706941 651.451452 38.05590025706941H624.648984ZM658.4951040000001 51.50287225706942C659.135436 52.14320425706942 659.50134 52.966488257069415 659.50134 53.789772257069416V86.35522825706941C659.50134 87.17851225706941 659.135436 88.00179625706942 658.4951040000001 88.64212825706942L651.9088320000001 95.13692425706942C651.2685 95.77725625706942 650.536692 96.05168425706941 649.5304560000001 96.05168425706941H628.948356V44.09331625706942H649.5304560000001C650.536692 44.09331625706942 651.2685 44.36774425706942 651.9088320000001 45.00807625706942Z M690.511704 38.05590025706941C687.8589000000001 38.05590025706941 686.5782360000001 38.51328025706942 684.474288 40.708704257069414L679.16868 45.92283625706942C677.33916 47.843832257069415 676.698828 49.39892425706942 676.698828 52.326156257069414V57.81471625706942C676.698828 60.83342425706942 677.705064 62.38851625706942 679.991964 63.57770425706942L708.989856 78.39681625706942C710.5449480000001 79.22010025706942 711.368232 80.31781225706942 711.368232 81.87290425706942V87.54441625706941C711.368232 88.73360425706942 710.9108520000001 89.73984025706942 709.904616 90.74607625706942L705.9711480000001 94.67954425706942C705.0563880000001 95.59430425706942 703.8672 96.05168425706941 702.4950600000001 96.05168425706941H676.698828V100.25958025706942L678.619824 102.08910025706942H702.4950600000001C705.7881960000001 102.08910025706942 708.441 101.08286425706942 710.5449480000001 98.97891625706941L714.478416 95.04544825706942C716.765316 92.75854825706942 717.863028 90.28869625706942 717.863028 87.54441625706941V81.78142825706942C717.863028 77.93943625706942 715.942032 75.01220425706941 712.10004 73.09120825706941L685.4805240000001 59.552760257069416C683.925432 58.820952257069415 683.193624 57.72324025706942 683.193624 56.25962425706942V52.692060257069414C683.193624 51.50287225706942 683.6510040000001 50.49663625706942 684.65724 49.49040025706942L688.5907080000001 45.46545625706942C689.413992 44.55069625706942 690.6031800000001 44.09331625706942 692.0667960000001 44.09331625706942H714.9357960000001V39.88542025706942L713.0148 38.05590025706941H690.511704Z M769.72992 40.34280025706942V65.95608025706942H736.890036V38.05590025706941H732.5906640000001L730.3952400000001 40.34280025706942V102.08910025706942H736.890036V71.99349625706941H769.72992V102.08910025706942H776.2247160000001V38.05590025706941H771.925344Z M788.573976 78.39681625706942H817.388916V72.08497225706941H788.573976Z M838.7028240000001 38.05590025706941C836.598876 38.05590025706941 835.501164 38.51328025706942 833.9460720000001 40.06837225706942L830.195556 43.81888825706942C828.8234160000001 45.19102825706942 828.183084 46.746120257069414 828.183084 48.66711625706942V91.47788425706942C828.183084 93.39888025706942 828.8234160000001 94.95397225706942 830.195556 96.32611225706941L833.9460720000001 100.07662825706942C835.5926400000001 101.72319625706942 836.5074000000001 102.08910025706942 838.7028240000001 102.08910025706942H863.309868L865.5967680000001 99.80220025706942V96.05168425706941H840.62382C839.6175840000001 96.05168425706941 838.8857760000001 95.77725625706942 838.245444 95.13692425706942L835.684116 92.57559625706942C835.0437840000001 91.93526425706942 834.6778800000001 91.11198025706942 834.6778800000001 90.28869625706942V73.09120825706941H860.382636V67.05379225706942H834.6778800000001V49.85630425706942C834.6778800000001 49.03302025706942 835.0437840000001 48.209736257069416 835.684116 47.569404257069415L838.245444 45.00807625706942C838.8857760000001 44.36774425706942 839.6175840000001 44.09331625706942 840.62382 44.09331625706942H865.5967680000001V40.34280025706942L863.309868 38.05590025706941H838.7028240000001Z M895.783848 64.76689225706941 878.12898 38.05590025706941H875.659128L872.731896 40.891656257069414L891.758904 69.88954825706942L872.731896 99.25334425706941L875.659128 102.08910025706942H878.220456L895.50942 75.37810825706941L912.981336 102.08910025706942H915.63414L918.4698960000001 99.25334425706941L899.442888 70.25545225706942L918.4698960000001 40.891656257069414L915.63414 38.05590025706941H912.798384Z M951.6756839999999 96.05168425706941H947.4677879999999L930.2702999999999 38.05590025706941H927.617496L923.8669799999999 39.79394425706942L942.7110359999999 102.08910025706942H956.34096L975.276492 39.79394425706942L971.5259759999999 38.05590025706941H968.873172Z M982.045716 78.39681625706942H1010.860656V72.08497225706941H982.045716Z M1017.538404 40.34280025706942V44.09331625706942H1036.931316V102.08910025706942H1043.426112V44.09331625706942H1062.819024V40.34280025706942L1060.532124 38.05590025706941H1019.825304Z M1112.856396 40.34280025706942V65.95608025706942H1080.016512V38.05590025706941H1075.71714L1073.521716 40.34280025706942V102.08910025706942H1080.016512V71.99349625706941H1112.856396V102.08910025706942H1119.3511919999999V38.05590025706941H1115.05182Z M1144.6900440000002 38.05590025706941C1142.5860960000002 38.05590025706941 1141.4883840000002 38.51328025706942 1139.9332920000002 40.06837225706942L1136.182776 43.81888825706942C1134.8106360000002 45.19102825706942 1134.1703040000002 46.746120257069414 1134.1703040000002 48.66711625706942V91.47788425706942C1134.1703040000002 93.39888025706942 1134.8106360000002 94.95397225706942 1136.182776 96.32611225706941L1139.9332920000002 100.07662825706942C1141.57986 101.72319625706942 1142.4946200000002 102.08910025706942 1144.6900440000002 102.08910025706942H1169.2970880000003L1171.583988 99.80220025706942V96.05168425706941H1146.6110400000002C1145.604804 96.05168425706941 1144.872996 95.77725625706942 1144.232664 95.13692425706942L1141.671336 92.57559625706942C1141.0310040000002 91.93526425706942 1140.6651000000002 91.11198025706942 1140.6651000000002 90.28869625706942V73.09120825706941H1166.3698560000003V67.05379225706942H1140.6651000000002V49.85630425706942C1140.6651000000002 49.03302025706942 1141.0310040000002 48.209736257069416 1141.671336 47.569404257069415L1144.232664 45.00807625706942C1144.872996 44.36774425706942 1145.604804 44.09331625706942 1146.6110400000002 44.09331625706942H1171.583988V40.34280025706942L1169.2970880000003 38.05590025706941H1144.6900440000002Z M1217.4134640000002 96.05168425706941H1215.400992L1197.8376 38.05590025706941H1185.396864L1183.109964 40.34280025706942V102.08910025706942H1189.6047600000002V44.09331625706942H1193.1723240000001L1211.1930960000002 102.08910025706942H1221.529884L1239.6421320000002 44.09331625706942H1243.11822V102.08910025706942H1249.704492V40.34280025706942L1247.417592 38.05590025706941H1234.976856Z M1274.311536 38.05590025706941C1272.207588 38.05590025706941 1271.109876 38.51328025706942 1269.554784 40.06837225706942L1265.8042679999999 43.81888825706942C1264.432128 45.19102825706942 1263.791796 46.746120257069414 1263.791796 48.66711625706942V91.47788425706942C1263.791796 93.39888025706942 1264.432128 94.95397225706942 1265.8042679999999 96.32611225706941L1269.554784 100.07662825706942C1271.2013519999998 101.72319625706942 1272.116112 102.08910025706942 1274.311536 102.08910025706942H1298.91858L1301.2054799999999 99.80220025706942V96.05168425706941H1276.232532C1275.2262959999998 96.05168425706941 1274.4944879999998 95.77725625706942 1273.8541559999999 95.13692425706942L1271.2928279999999 92.57559625706942C1270.652496 91.93526425706942 1270.286592 91.11198025706942 1270.286592 90.28869625706942V73.09120825706941H1295.991348V67.05379225706942H1270.286592V49.85630425706942C1270.286592 49.03302025706942 1270.652496 48.209736257069416 1271.2928279999999 47.569404257069415L1273.8541559999999 45.00807625706942C1274.4944879999998 44.36774425706942 1275.2262959999998 44.09331625706942 1276.232532 44.09331625706942H1301.2054799999999V40.34280025706942L1298.91858 38.05590025706941H1274.311536Z\" fill=\"currentColor\"/></svg>";
+    const HERO_LOCKUP_SVG = "<svg class=\"dsh-exv-lockup\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"384.00 38.056 1152.00 419.855\" aria-hidden=\"true\"><defs><filter id=\"dsh-hero-fx\" x=\"-60%\" y=\"-80%\" width=\"220%\" height=\"260%\" color-interpolation-filters=\"sRGB\"><feComponentTransfer in=\"SourceAlpha\" result=\"opaque\"><feFuncA type=\"linear\" slope=\"8\" intercept=\"-3\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0\" result=\"r0\"/><feOffset in=\"r0\" dx=\"1.6000\" dy=\"0\" result=\"r1\"/><feComposite in=\"r1\" in2=\"opaque\" operator=\"in\" result=\"r2\"/><feComponentTransfer in=\"r2\" result=\"r3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0\" result=\"b0\"/><feOffset in=\"b0\" dx=\"-1.6000\" dy=\"0\" result=\"b1\"/><feComposite in=\"b1\" in2=\"opaque\" operator=\"in\" result=\"b2\"/><feComponentTransfer in=\"b2\" result=\"b3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"6.0000\" result=\"g1\"/><feComponentTransfer in=\"g1\" result=\"g1a\"><feFuncA id=\"dsh-glow-1\" type=\"linear\" slope=\"0.80\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"24.0000\" result=\"g2\"/><feComponentTransfer in=\"g2\" result=\"g2a\"><feFuncA id=\"dsh-glow-2\" type=\"linear\" slope=\"0.38\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"52.0000 2.0000\" result=\"g3\"/><feComponentTransfer in=\"g3\" result=\"g3a\"><feFuncA id=\"dsh-glow-3\" type=\"linear\" slope=\"0.26\"/></feComponentTransfer><feBlend in=\"r3\" in2=\"SourceGraphic\" mode=\"screen\" result=\"s1\"/><feBlend in=\"b3\" in2=\"s1\" mode=\"screen\" result=\"s2\"/><feBlend in=\"g1a\" in2=\"s2\" mode=\"screen\" result=\"s3\"/><feBlend in=\"g2a\" in2=\"s3\" mode=\"screen\" result=\"s4\"/><feBlend in=\"g3a\" in2=\"s4\" mode=\"screen\" result=\"final\"/><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.85\" numOctaves=\"2\" seed=\"7\" stitchTiles=\"stitch\" result=\"noise\"/><feColorMatrix in=\"noise\" type=\"saturate\" values=\"0\" result=\"noiseGray\"/><feComponentTransfer in=\"noiseGray\" result=\"grain\"><feFuncA type=\"linear\" slope=\"0.55\"/></feComponentTransfer><feComposite in=\"grain\" in2=\"g2a\" operator=\"in\" result=\"grainMasked\"/><feBlend in=\"grainMasked\" in2=\"final\" mode=\"screen\" result=\"grainFinal\"/></filter><filter id=\"dsh-whale-fx\" x=\"-60%\" y=\"-80%\" width=\"220%\" height=\"260%\" color-interpolation-filters=\"sRGB\"><feComponentTransfer in=\"SourceAlpha\" result=\"opaque\"><feFuncA type=\"linear\" slope=\"8\" intercept=\"-3\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0\" result=\"r0\"/><feOffset in=\"r0\" dx=\"0.1795\" dy=\"0\" result=\"r1\"/><feComposite in=\"r1\" in2=\"opaque\" operator=\"in\" result=\"r2\"/><feComponentTransfer in=\"r2\" result=\"r3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feColorMatrix in=\"SourceGraphic\" type=\"matrix\" values=\"0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0\" result=\"b0\"/><feOffset in=\"b0\" dx=\"-0.1795\" dy=\"0\" result=\"b1\"/><feComposite in=\"b1\" in2=\"opaque\" operator=\"in\" result=\"b2\"/><feComponentTransfer in=\"b2\" result=\"b3\"><feFuncA type=\"linear\" slope=\"0.5\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"0.6732\" result=\"g1\"/><feComponentTransfer in=\"g1\" result=\"g1a\"><feFuncA type=\"linear\" slope=\"0.80\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"2.6928\" result=\"g2\"/><feComponentTransfer in=\"g2\" result=\"g2a\"><feFuncA type=\"linear\" slope=\"0.38\"/></feComponentTransfer><feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"5.8344 0.2244\" result=\"g3\"/><feComponentTransfer in=\"g3\" result=\"g3a\"><feFuncA type=\"linear\" slope=\"0.26\"/></feComponentTransfer><feBlend in=\"r3\" in2=\"SourceGraphic\" mode=\"screen\" result=\"s1\"/><feBlend in=\"b3\" in2=\"s1\" mode=\"screen\" result=\"s2\"/><feBlend in=\"g1a\" in2=\"s2\" mode=\"screen\" result=\"s3\"/><feBlend in=\"g2a\" in2=\"s3\" mode=\"screen\" result=\"s4\"/><feBlend in=\"g3a\" in2=\"s4\" mode=\"screen\" result=\"final\"/></filter></defs><g fill=\"currentColor\"><g class=\"dsh-exv-piece\" transform=\"translate(574.583 421.159) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M69.68,24.81 L24.32,24.81 L17.52,24.81 L0.00,24.81 L24.81,0.00 L53.28,0.00 L53.28,0.00 L97.91,0.00 L73.10,24.81 L69.68,24.81 L69.68,24.81 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(384.000 142.089) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M0.00,0.00 L18.01,0.00 L24.81,0.00 L70.18,0.00 L73.59,0.00 L98.40,24.81 L41.28,24.81 L24.81,24.81 L24.81,98.50 L0.00,98.50 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(384.000 312.060) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M24.81,0.00 L24.81,73.69 L41.28,73.69 L41.28,73.70 L98.38,73.70 L73.59,98.50 L41.28,98.50 L24.81,98.50 L0.00,98.50 L0.00,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(461.175 282.128) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M0.00,0.00 L7.17,0.00 L40.30,0.00 L46.18,0.00 L47.47,0.00 L53.35,0.00 L86.49,0.00 L93.65,0.00 L105.71,12.06 L93.65,24.12 L86.49,24.12 L53.35,24.12 L47.47,24.12 L46.18,24.12 L40.30,24.12 L7.17,24.12 L0.00,24.12 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(574.583 142.089) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M53.28,24.81 L24.81,24.81 L0.00,0.00 L17.52,0.00 L24.32,0.00 L40.79,0.00 L40.79,0.00 L73.10,0.00 L97.89,24.79 L53.28,24.79 L53.28,24.81 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(1205.385 409.099) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M44.61,0.00 L73.08,0.00 L97.89,24.81 L80.37,24.81 L73.57,24.81 L57.10,24.81 L57.10,24.81 L24.79,24.81 L0.00,0.02 L44.61,0.02 L44.61,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(1391.052 409.099) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M44.61,0.00 L73.08,0.00 L97.89,24.81 L80.37,24.81 L73.57,24.81 L57.10,24.81 L57.10,24.81 L24.79,24.81 L0.00,0.02 L44.61,0.02 L44.61,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(1205.355 154.149) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M28.22,0.00 L73.59,0.00 L80.39,0.00 L97.91,0.00 L73.10,24.81 L44.62,24.81 L44.62,24.81 L0.00,24.81 L24.81,0.00 L28.22,0.00 L28.22,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(1391.023 154.149) scale(1.48072)\" opacity=\"1.0\"><g class=\"dsh-exv-piece-inner\"><path d=\"M28.22,0.00 L73.59,0.00 L80.39,0.00 L97.91,0.00 L73.10,24.81 L44.62,24.81 L44.62,24.81 L0.00,24.81 L24.81,0.00 L28.22,0.00 L28.22,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(942.616 282.957) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M23.01,0.00 L133.01,110.00 L86.99,110.00 L0.00,23.01 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(779.737 154.149) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M0.00,0.00 L46.01,0.00 L133.01,86.99 L110.00,110.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(779.737 334.131) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M75.45,0.00 L121.54,0.00 L46.09,75.44 L0.00,75.44 L75.45,0.00 Z\"/></g></g><g class=\"dsh-exv-piece\" transform=\"translate(959.585 154.579) scale(1.48072)\" opacity=\"0.35\"><g class=\"dsh-exv-piece-inner\"><path d=\"M75.45,0.00 L121.54,0.00 L46.09,75.44 L0.00,75.44 L75.45,0.00 Z\"/></g></g></g><path d=\"M717.2201944248335 260.54529843725635V342.90049855531316H755.8966365543506C758.8248214474371 342.90049855531316 760.1669061901017 342.29046003592015 762.2410371560379 340.2163290699839L772.6116919857192 329.8456742403027C774.4418075438982 328.1375663860022 775.2958614710484 325.9414277161874 775.2958614710484 323.37926593473674V277.0163384608677C775.2958614710484 274.45417667941706 774.4418075438982 272.25803800960216 772.6116919857192 270.54993015530175L762.2410371560379 260.17927532562055C760.1669061901017 258.1051443596843 758.7028137435584 257.4951058402913 755.8966365543506 257.4951058402913H720.14837931792ZM765.291229753003 275.4302383104459C766.1452836801532 276.2842922375961 766.6333144956676 277.3823615725035 766.6333144956676 278.48043090741095V321.9151734881935C766.6333144956676 323.01324282310094 766.1452836801532 324.11131215800833 765.291229753003 324.96536608515856L756.5066750737436 333.62791306053936C755.6526211465934 334.4819669876896 754.6765595155646 334.8479900993254 753.3344747729 334.8479900993254H725.8827414002143V265.54761429627905H753.3344747729C754.6765595155646 265.54761429627905 755.6526211465934 265.91363740791485 756.5066750737436 266.7676913350651Z M806.6518413678493 257.4951058402913C803.8456641786415 257.4951058402913 802.3815717320982 258.1051443596843 800.307440766162 260.17927532562055L795.3051249071393 265.18159118464325C793.4750093489603 267.0117067428223 792.62095542181 269.0858377087585 792.62095542181 271.64799949020914V328.74760490539524C792.62095542181 331.30976668684593 793.4750093489603 333.38389765278214 795.3051249071393 335.2140132109612L800.307440766162 340.2163290699839C802.5035794359768 342.4124677397987 803.7236564747628 342.90049855531316 806.6518413678493 342.90049855531316H839.4719137111935L842.5221063081585 339.8503059583481V334.8479900993254H809.2140031493C807.8719184066354 334.8479900993254 806.8958567756065 334.4819669876896 806.0418028484563 333.62791306053936L802.6255871398555 330.2116973519385C801.7715332127052 329.35764342478825 801.2835023971908 328.25957408988086 801.2835023971908 327.1615047549734V304.2240564257961H835.5676671870782V296.17154796980833H801.2835023971908V273.23409964063103C801.2835023971908 272.1360303057236 801.7715332127052 271.03796097081613 802.6255871398555 270.18390704366595L806.0418028484563 266.7676913350651C806.8958567756065 265.91363740791485 807.8719184066354 265.54761429627905 809.2140031493 265.54761429627905H842.5221063081585V260.54529843725635L839.4719137111935 257.4951058402913H806.6518413678493Z M871.3159244235088 257.4951058402913C868.509747234301 257.4951058402913 867.0456547877577 258.1051443596843 864.9715238218215 260.17927532562055L859.9692079627988 265.18159118464325C858.1390924046198 267.0117067428223 857.2850384774695 269.0858377087585 857.2850384774695 271.64799949020914V328.74760490539524C857.2850384774695 331.30976668684593 858.1390924046198 333.38389765278214 859.9692079627988 335.2140132109612L864.9715238218215 340.2163290699839C867.1676624916363 342.4124677397987 868.3877395304223 342.90049855531316 871.3159244235088 342.90049855531316H904.1359967668529L907.186189363818 339.8503059583481V334.8479900993254H873.8780862049595C872.5360014622948 334.8479900993254 871.559939831266 334.4819669876896 870.7058859041158 333.62791306053936L867.289670195515 330.2116973519385C866.4356162683647 329.35764342478825 865.9475854528503 328.25957408988086 865.9475854528503 327.1615047549734V304.2240564257961H900.2317502427377V296.17154796980833H865.9475854528503V273.23409964063103C865.9475854528503 272.1360303057236 866.4356162683647 271.03796097081613 867.289670195515 270.18390704366595L870.7058859041158 266.7676913350651C871.559939831266 265.91363740791485 872.5360014622948 265.54761429627905 873.8780862049595 265.54761429627905H907.186189363818V260.54529843725635L904.1359967668529 257.4951058402913H871.3159244235088Z M923.7792370913079 260.54529843725635V342.90049855531316H932.4417840666887V306.42019509561095H963.4317408518539C966.2379180410617 306.42019509561095 967.7020104876049 305.81015657621793 969.7761414535412 303.7360256102817L974.7784573125639 298.73370975125897C976.6085728707429 297.02560189695856 977.4626267978931 294.8294632271437 977.4626267978931 292.267301445693V271.64799949020914C977.4626267978931 269.0858377087585 976.6085728707429 267.0117067428223 974.7784573125639 265.18159118464325L969.7761414535412 260.17927532562055C967.7020104876049 258.1051443596843 966.2379180410617 257.4951058402913 963.4317408518539 257.4951058402913H926.829429688273ZM967.4579950798477 270.18390704366595C968.3120490069979 271.03796097081613 968.8000798225123 272.1360303057236 968.8000798225123 273.23409964063103V290.6812012952712C968.8000798225123 291.9012783340572 968.3120490069979 292.9993476689647 967.4579950798477 293.85340159611485L964.0417793712468 297.14760960083714C963.1877254440966 298.0016635279874 962.2116638130678 298.3676866396232 960.8695790704031 298.3676866396232H932.4417840666887V265.54761429627905H960.8695790704031C962.2116638130678 265.54761429627905 963.1877254440966 265.91363740791485 964.0417793712468 266.7676913350651Z M1008.9406143985726 257.4951058402913C1005.4023909860932 257.4951058402913 1003.6942831317928 258.1051443596843 1000.8881059425848 261.0333292527707L993.8116591176259 267.9877683738511C991.3715050400539 270.54993015530175 990.5174511129036 272.624061121238 990.5174511129036 276.52830764535327V283.84876987806945C990.5174511129036 287.87502410606334 991.8595358555683 289.9491550719996 994.9097284525334 291.5352552224214L1033.5861705820505 311.30050325075507C1035.6603015479866 312.39857258566246 1036.758370882894 313.8626650322057 1036.758370882894 315.936795998142V323.5012736386153C1036.758370882894 325.08737378903714 1036.1483323635011 326.4294585317018 1034.8062476208365 327.7715432743664L1029.5599163540564 333.01787454114634C1028.3398393152704 334.23795157993237 1026.7537391648486 334.8479900993254 1024.9236236066697 334.8479900993254H990.5174511129036V340.4603444777411L993.0796128943543 342.90049855531316H1024.9236236066697C1029.3159009462993 342.90049855531316 1032.8541243587788 341.55841381264855 1035.6603015479866 338.7522366234407L1040.9066328147665 333.5059053566608C1043.9568254117316 330.4557127596957 1045.4209178582748 327.1615047549734 1045.4209178582748 323.5012736386153V315.81478829426334C1045.4209178582748 310.69046473136206 1042.8587560768242 306.78621820724675 1037.734432513923 304.2240564257961L1002.2301906852495 286.1669162517629C1000.1560597193132 285.19085462073406 999.1799980882844 283.72676217419087 999.1799980882844 281.7746389121332V277.0163384608677C999.1799980882844 275.4302383104459 999.7900366076774 274.0881535677812 1001.1321213503421 272.7460688251166L1006.378452617122 267.3777298544581C1007.4765219520294 266.15765281567207 1009.0626221024512 265.54761429627905 1011.0147453645089 265.54761429627905H1041.5166713341596V259.93525991786333L1038.954509552709 257.4951058402913H1008.9406143985726Z M1074.3367436775038 257.4951058402913C1071.5305664882958 257.4951058402913 1070.0664740417526 258.1051443596843 1067.9923430758163 260.17927532562055L1062.9900272167936 265.18159118464325C1061.1599116586146 267.0117067428223 1060.3058577314644 269.0858377087585 1060.3058577314644 271.64799949020914V328.74760490539524C1060.3058577314644 331.30976668684593 1061.1599116586146 333.38389765278214 1062.9900272167936 335.2140132109612L1067.9923430758163 340.2163290699839C1070.1884817456312 342.4124677397987 1071.4085587844172 342.90049855531316 1074.3367436775038 342.90049855531316H1107.1568160208478L1110.207008617813 339.8503059583481V334.8479900993254H1076.8989054589545C1075.5568207162898 334.8479900993254 1074.580759085261 334.4819669876896 1073.7267051581107 333.62791306053936L1070.3104894495098 330.2116973519385C1069.4564355223597 329.35764342478825 1068.9684047068451 328.25957408988086 1068.9684047068451 327.1615047549734V304.2240564257961H1103.2525694967326V296.17154796980833H1068.9684047068451V273.23409964063103C1068.9684047068451 272.1360303057236 1069.4564355223597 271.03796097081613 1070.3104894495098 270.18390704366595L1073.7267051581107 266.7676913350651C1074.580759085261 265.91363740791485 1075.5568207162898 265.54761429627905 1076.8989054589545 265.54761429627905H1110.207008617813V260.54529843725635L1107.1568160208478 257.4951058402913H1074.3367436775038Z M1139.0008267331632 257.4951058402913C1136.1946495439552 257.4951058402913 1134.730557097412 258.1051443596843 1132.6564261314757 260.17927532562055L1127.654110272453 265.18159118464325C1125.823994714274 267.0117067428223 1124.9699407871237 269.0858377087585 1124.9699407871237 271.64799949020914V328.74760490539524C1124.9699407871237 331.30976668684593 1125.823994714274 333.38389765278214 1127.654110272453 335.2140132109612L1132.6564261314757 340.2163290699839C1134.8525648012906 342.4124677397987 1136.0726418400766 342.90049855531316 1139.0008267331632 342.90049855531316H1171.8208990765072L1174.8710916734724 339.8503059583481V334.8479900993254H1141.5629885146138C1140.2209037719492 334.8479900993254 1139.2448421409204 334.4819669876896 1138.39078821377 333.62791306053936L1134.9745725051691 330.2116973519385C1134.120518578019 329.35764342478825 1133.6324877625045 328.25957408988086 1133.6324877625045 327.1615047549734V304.2240564257961H1167.916652552392V296.17154796980833H1133.6324877625045V273.23409964063103C1133.6324877625045 272.1360303057236 1134.120518578019 271.03796097081613 1134.9745725051691 270.18390704366595L1138.39078821377 266.7676913350651C1139.2448421409204 265.91363740791485 1140.2209037719492 265.54761429627905 1141.5629885146138 265.54761429627905H1174.8710916734724V260.54529843725635L1171.8208990765072 257.4951058402913H1139.0008267331632Z M1191.586147104841 260.54529843725635V342.90049855531316H1200.3707017841004V312.5205802895411L1207.325140905181 304.4680718335533L1241.365290287311 342.90049855531316H1244.7815059959119L1248.685752520027 339.1182597350765L1212.9374952835965 298.0016635279874L1244.7815059959119 261.27734466052794L1240.9992671756752 257.4951058402913H1237.5830514670743L1200.3707017841004 299.7097713822878V257.4951058402913H1194.636339701806Z\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linejoin=\"round\"/><path d=\"M622.45356 40.34280025706942V102.08910025706942H651.451452C653.646876 102.08910025706942 654.6531120000001 101.63172025706942 656.208204 100.07662825706942L663.9836640000001 92.30116825706942C665.355804 91.02050425706942 665.996136 89.37393625706942 665.996136 87.45294025706941V52.692060257069414C665.996136 50.77106425706942 665.355804 49.12449625706942 663.9836640000001 47.843832257069415L656.208204 40.06837225706942C654.6531120000001 38.51328025706942 653.5554000000001 38.05590025706941 651.451452 38.05590025706941H624.648984ZM658.4951040000001 51.50287225706942C659.135436 52.14320425706942 659.50134 52.966488257069415 659.50134 53.789772257069416V86.35522825706941C659.50134 87.17851225706941 659.135436 88.00179625706942 658.4951040000001 88.64212825706942L651.9088320000001 95.13692425706942C651.2685 95.77725625706942 650.536692 96.05168425706941 649.5304560000001 96.05168425706941H628.948356V44.09331625706942H649.5304560000001C650.536692 44.09331625706942 651.2685 44.36774425706942 651.9088320000001 45.00807625706942Z M690.511704 38.05590025706941C687.8589000000001 38.05590025706941 686.5782360000001 38.51328025706942 684.474288 40.708704257069414L679.16868 45.92283625706942C677.33916 47.843832257069415 676.698828 49.39892425706942 676.698828 52.326156257069414V57.81471625706942C676.698828 60.83342425706942 677.705064 62.38851625706942 679.991964 63.57770425706942L708.989856 78.39681625706942C710.5449480000001 79.22010025706942 711.368232 80.31781225706942 711.368232 81.87290425706942V87.54441625706941C711.368232 88.73360425706942 710.9108520000001 89.73984025706942 709.904616 90.74607625706942L705.9711480000001 94.67954425706942C705.0563880000001 95.59430425706942 703.8672 96.05168425706941 702.4950600000001 96.05168425706941H676.698828V100.25958025706942L678.619824 102.08910025706942H702.4950600000001C705.7881960000001 102.08910025706942 708.441 101.08286425706942 710.5449480000001 98.97891625706941L714.478416 95.04544825706942C716.765316 92.75854825706942 717.863028 90.28869625706942 717.863028 87.54441625706941V81.78142825706942C717.863028 77.93943625706942 715.942032 75.01220425706941 712.10004 73.09120825706941L685.4805240000001 59.552760257069416C683.925432 58.820952257069415 683.193624 57.72324025706942 683.193624 56.25962425706942V52.692060257069414C683.193624 51.50287225706942 683.6510040000001 50.49663625706942 684.65724 49.49040025706942L688.5907080000001 45.46545625706942C689.413992 44.55069625706942 690.6031800000001 44.09331625706942 692.0667960000001 44.09331625706942H714.9357960000001V39.88542025706942L713.0148 38.05590025706941H690.511704Z M769.72992 40.34280025706942V65.95608025706942H736.890036V38.05590025706941H732.5906640000001L730.3952400000001 40.34280025706942V102.08910025706942H736.890036V71.99349625706941H769.72992V102.08910025706942H776.2247160000001V38.05590025706941H771.925344Z M788.573976 78.39681625706942H817.388916V72.08497225706941H788.573976Z M838.7028240000001 38.05590025706941C836.598876 38.05590025706941 835.501164 38.51328025706942 833.9460720000001 40.06837225706942L830.195556 43.81888825706942C828.8234160000001 45.19102825706942 828.183084 46.746120257069414 828.183084 48.66711625706942V91.47788425706942C828.183084 93.39888025706942 828.8234160000001 94.95397225706942 830.195556 96.32611225706941L833.9460720000001 100.07662825706942C835.5926400000001 101.72319625706942 836.5074000000001 102.08910025706942 838.7028240000001 102.08910025706942H863.309868L865.5967680000001 99.80220025706942V96.05168425706941H840.62382C839.6175840000001 96.05168425706941 838.8857760000001 95.77725625706942 838.245444 95.13692425706942L835.684116 92.57559625706942C835.0437840000001 91.93526425706942 834.6778800000001 91.11198025706942 834.6778800000001 90.28869625706942V73.09120825706941H860.382636V67.05379225706942H834.6778800000001V49.85630425706942C834.6778800000001 49.03302025706942 835.0437840000001 48.209736257069416 835.684116 47.569404257069415L838.245444 45.00807625706942C838.8857760000001 44.36774425706942 839.6175840000001 44.09331625706942 840.62382 44.09331625706942H865.5967680000001V40.34280025706942L863.309868 38.05590025706941H838.7028240000001Z M895.783848 64.76689225706941 878.12898 38.05590025706941H875.659128L872.731896 40.891656257069414L891.758904 69.88954825706942L872.731896 99.25334425706941L875.659128 102.08910025706942H878.220456L895.50942 75.37810825706941L912.981336 102.08910025706942H915.63414L918.4698960000001 99.25334425706941L899.442888 70.25545225706942L918.4698960000001 40.891656257069414L915.63414 38.05590025706941H912.798384Z M951.6756839999999 96.05168425706941H947.4677879999999L930.2702999999999 38.05590025706941H927.617496L923.8669799999999 39.79394425706942L942.7110359999999 102.08910025706942H956.34096L975.276492 39.79394425706942L971.5259759999999 38.05590025706941H968.873172Z M982.045716 78.39681625706942H1010.860656V72.08497225706941H982.045716Z M1017.538404 40.34280025706942V44.09331625706942H1036.931316V102.08910025706942H1043.426112V44.09331625706942H1062.819024V40.34280025706942L1060.532124 38.05590025706941H1019.825304Z M1112.856396 40.34280025706942V65.95608025706942H1080.016512V38.05590025706941H1075.71714L1073.521716 40.34280025706942V102.08910025706942H1080.016512V71.99349625706941H1112.856396V102.08910025706942H1119.3511919999999V38.05590025706941H1115.05182Z M1144.6900440000002 38.05590025706941C1142.5860960000002 38.05590025706941 1141.4883840000002 38.51328025706942 1139.9332920000002 40.06837225706942L1136.182776 43.81888825706942C1134.8106360000002 45.19102825706942 1134.1703040000002 46.746120257069414 1134.1703040000002 48.66711625706942V91.47788425706942C1134.1703040000002 93.39888025706942 1134.8106360000002 94.95397225706942 1136.182776 96.32611225706941L1139.9332920000002 100.07662825706942C1141.57986 101.72319625706942 1142.4946200000002 102.08910025706942 1144.6900440000002 102.08910025706942H1169.2970880000003L1171.583988 99.80220025706942V96.05168425706941H1146.6110400000002C1145.604804 96.05168425706941 1144.872996 95.77725625706942 1144.232664 95.13692425706942L1141.671336 92.57559625706942C1141.0310040000002 91.93526425706942 1140.6651000000002 91.11198025706942 1140.6651000000002 90.28869625706942V73.09120825706941H1166.3698560000003V67.05379225706942H1140.6651000000002V49.85630425706942C1140.6651000000002 49.03302025706942 1141.0310040000002 48.209736257069416 1141.671336 47.569404257069415L1144.232664 45.00807625706942C1144.872996 44.36774425706942 1145.604804 44.09331625706942 1146.6110400000002 44.09331625706942H1171.583988V40.34280025706942L1169.2970880000003 38.05590025706941H1144.6900440000002Z M1217.4134640000002 96.05168425706941H1215.400992L1197.8376 38.05590025706941H1185.396864L1183.109964 40.34280025706942V102.08910025706942H1189.6047600000002V44.09331625706942H1193.1723240000001L1211.1930960000002 102.08910025706942H1221.529884L1239.6421320000002 44.09331625706942H1243.11822V102.08910025706942H1249.704492V40.34280025706942L1247.417592 38.05590025706941H1234.976856Z M1274.311536 38.05590025706941C1272.207588 38.05590025706941 1271.109876 38.51328025706942 1269.554784 40.06837225706942L1265.8042679999999 43.81888825706942C1264.432128 45.19102825706942 1263.791796 46.746120257069414 1263.791796 48.66711625706942V91.47788425706942C1263.791796 93.39888025706942 1264.432128 94.95397225706942 1265.8042679999999 96.32611225706941L1269.554784 100.07662825706942C1271.2013519999998 101.72319625706942 1272.116112 102.08910025706942 1274.311536 102.08910025706942H1298.91858L1301.2054799999999 99.80220025706942V96.05168425706941H1276.232532C1275.2262959999998 96.05168425706941 1274.4944879999998 95.77725625706942 1273.8541559999999 95.13692425706942L1271.2928279999999 92.57559625706942C1270.652496 91.93526425706942 1270.286592 91.11198025706942 1270.286592 90.28869625706942V73.09120825706941H1295.991348V67.05379225706942H1270.286592V49.85630425706942C1270.286592 49.03302025706942 1270.652496 48.209736257069416 1271.2928279999999 47.569404257069415L1273.8541559999999 45.00807625706942C1274.4944879999998 44.36774425706942 1275.2262959999998 44.09331625706942 1276.232532 44.09331625706942H1301.2054799999999V40.34280025706942L1298.91858 38.05590025706941H1274.311536Z\" fill=\"currentColor\"/></svg>";
     const HERO_PLATE_SVG = "<svg class=\"dsh-hero-plate-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"384.00 38.056 1152.00 419.855\" aria-hidden=\"true\"><path d=\"M1282.22 257.50 H1536.00 V325.82 H1282.22 Z M1329.6243174827832 275.34308995053254V289.3983774373476H1311.6034310264738V274.0881535677812H1309.2441506269013L1308.03941169946 275.34308995053254V309.2263722848188H1311.6034310264738V292.7114094878111H1329.6243174827832V309.2263722848188H1333.188336809797V274.0881535677812H1330.8290564102244Z M1339.011241625763 308.2726206339278 1341.0693372934752 309.2263722848188H1342.5250634974668L1346.1392802797907 297.68095756350647H1360.6463448643963L1364.2605616467201 309.2263722848188H1365.7162878507115L1367.7743835184237 308.2726206339278L1356.781140805522 274.0881535677812H1350.0044843386647ZM1347.1934268413017 294.3679255130429 1352.5143571041674 277.40118561824477H1354.2712680400193L1359.592198302885 294.3679255130429Z M1373.6976832450105 275.34308995053254V309.2263722848188H1377.2617025720242V293.3137789515318H1386.447836893764L1393.9774551902722 309.2263722848188H1395.5837737601937L1397.1900923301155 307.67025117020717L1390.212646042018 293.0125942196715H1391.4675824247693C1391.8691620672498 292.8620018537413 1392.2707417097301 292.61101457719104 1392.6221238969006 292.25963239002067L1394.730417019923 290.15133926699843C1395.4331813942636 289.44857489265763 1395.784563581434 288.54502069707667 1395.784563581434 287.49087413556555V279.91105838374745C1395.784563581434 278.8569118222363 1395.4331813942636 278.00355508196543 1394.730417019923 277.2505932523146L1392.6221238969006 275.1924975846024C1391.7687671566298 274.3391408443315 1391.216595148219 274.0881535677812 1390.0118562207779 274.0881535677812H1374.9526196277618ZM1391.6683722460095 279.3086889200268C1392.01975443318 279.66007110719715 1392.2205442544202 280.11184820498767 1392.2205442544202 280.5636253027782V286.8885046718449C1392.2205442544202 287.3402817696354 1392.01975443318 287.7920588674259 1391.6683722460095 288.1434410545963L1390.3130409526382 289.4987723479677C1389.9616587654677 289.8501545351381 1389.5098816676773 290.0509443563783 1388.9577096592666 290.0509443563783H1377.2617025720242V277.40118561824477H1388.9577096592666C1389.5098816676773 277.40118561824477 1389.9616587654677 277.5517779841749 1390.3130409526382 277.9031601713453Z M1425.3006673037453 305.91334023435525H1423.995533465684L1410.89399762976 274.0881535677812H1404.9706979031737L1403.7659589757322 275.34308995053254V309.2263722848188H1407.3299783027462V277.40118561824477H1408.6853095961176L1421.7366479767315 309.2263722848188H1427.6599477033178L1428.8646866307593 307.97143590206747V274.0881535677812H1425.3006673037453Z M1442.5183944750938 274.0881535677812C1441.3638530029625 274.0881535677812 1440.761483539242 274.3391408443315 1439.9081267989711 275.1924975846024L1437.850031131259 277.2505932523146C1437.097069301608 278.00355508196543 1436.7456871144377 278.8569118222363 1436.7456871144377 279.91105838374745V303.40346746885257C1436.7456871144377 304.4576140303637 1437.097069301608 305.31097077063464 1437.850031131259 306.0639326002854L1439.9081267989711 308.1220282679976C1440.811680994552 309.0255824635786 1441.3136555476526 309.2263722848188 1442.5183944750938 309.2263722848188H1456.0215099534983L1457.2764463362496 307.97143590206747V305.91334023435525H1443.572541036605C1443.0203690281944 305.91334023435525 1442.6187893857139 305.7627478684251 1442.2674071985437 305.4113656812547L1440.861878449862 304.00583693257323C1440.5104962626917 303.65445474540286 1440.3097064414515 303.20267764761235 1440.3097064414515 302.7509005498219V293.3137789515318H1454.4151913835765V290.0007469010682H1440.3097064414515V280.5636253027782C1440.3097064414515 280.11184820498767 1440.5104962626917 279.66007110719715 1440.861878449862 279.3086889200268L1442.2674071985437 277.9031601713453C1442.6187893857139 277.5517779841749 1443.0203690281944 277.40118561824477 1443.572541036605 277.40118561824477H1457.2764463362496V275.34308995053254L1456.0215099534983 274.0881535677812H1442.5183944750938Z M1469.6752177978328 274.0881535677812C1468.2194915938414 274.0881535677812 1467.5167272195006 274.3391408443315 1466.3621857473695 275.54387977177277L1463.4507333393863 278.4051347244458C1462.446784233185 279.459281285957 1462.095402046015 280.3126380262279 1462.095402046015 281.9189565961496V284.9308039147528C1462.095402046015 286.5873199399846 1462.6475740544254 287.4406766802555 1463.9025104371767 288.0932435992862L1479.8151037704638 296.2252313595149C1480.6684605107346 296.67700845730536 1481.1202376085253 297.279377921026 1481.1202376085253 298.1327346612969V301.24497689052026C1481.1202376085253 301.897543809551 1480.8692503319749 302.44971581796153 1480.3170783235644 303.0018878263721L1478.158587745232 305.16037840470443C1477.6566131921315 305.662352957805 1477.0040462731008 305.91334023435525 1476.25108444345 305.91334023435525H1462.095402046015V308.22242317861776L1463.149548607526 309.2263722848188H1476.25108444345C1478.0581928346119 309.2263722848188 1479.5139190386035 308.6742002764082 1480.6684605107346 307.51965880427696L1482.826951089067 305.36116822594465C1484.0818874718184 304.1062318431933 1484.684256935539 302.7509005498219 1484.684256935539 301.24497689052026V298.0825372059869C1484.684256935539 295.9742440829646 1483.630110374028 294.3679255130429 1481.5218172510056 293.3137789515318L1466.91435775578 285.88455556564384C1466.061001015509 285.4829759231634 1465.6594213730286 284.8806064594428 1465.6594213730286 284.0774471744819V282.1197464173898C1465.6594213730286 281.4671794983591 1465.9104086495788 280.91500748994855 1466.4625806579895 280.36283548153796L1468.6210712363218 278.1541474478956C1469.0728483341122 277.65217289479506 1469.725415253143 277.40118561824477 1470.5285745381038 277.40118561824477H1483.0779383656172V275.0921026739823L1482.0237918041062 274.0881535677812H1469.6752177978328Z M1497.1332258524321 274.0881535677812C1495.6774996484407 274.0881535677812 1494.9747352740999 274.3391408443315 1493.8201938019688 275.54387977177277L1490.9087413939856 278.4051347244458C1489.9047922877844 279.459281285957 1489.5534101006142 280.3126380262279 1489.5534101006142 281.9189565961496V284.9308039147528C1489.5534101006142 286.5873199399846 1490.1055821090247 287.4406766802555 1491.360518491776 288.0932435992862L1507.273111825063 296.2252313595149C1508.1264685653339 296.67700845730536 1508.5782456631246 297.279377921026 1508.5782456631246 298.1327346612969V301.24497689052026C1508.5782456631246 301.897543809551 1508.3272583865742 302.44971581796153 1507.7750863781637 303.0018878263721L1505.6165957998312 305.16037840470443C1505.1146212467308 305.662352957805 1504.4620543277001 305.91334023435525 1503.7090924980494 305.91334023435525H1489.5534101006142V308.22242317861776L1490.6075566621253 309.2263722848188H1503.7090924980494C1505.5162008892112 309.2263722848188 1506.9719270932028 308.6742002764082 1508.1264685653339 307.51965880427696L1510.2849591436664 305.36116822594465C1511.5398955264177 304.1062318431933 1512.1422649901383 302.7509005498219 1512.1422649901383 301.24497689052026V298.0825372059869C1512.1422649901383 295.9742440829646 1511.0881184286272 294.3679255130429 1508.979825305605 293.3137789515318L1494.3723658103793 285.88455556564384C1493.5190090701083 285.4829759231634 1493.117429427628 284.8806064594428 1493.117429427628 284.0774471744819V282.1197464173898C1493.117429427628 281.4671794983591 1493.3684167041781 280.91500748994855 1493.9205887125888 280.36283548153796L1496.079079290921 278.1541474478956C1496.5308563887115 277.65217289479506 1497.1834233077423 277.40118561824477 1497.9865825927031 277.40118561824477H1510.5359464202165V275.0921026739823L1509.4817998587055 274.0881535677812H1497.1332258524321Z\" fill=\"currentColor\" fill-rule=\"evenodd\"/></svg>";
 
     function bootOverlayRun(env) {
@@ -1733,15 +2912,26 @@ resize();
 
     };
 
+    const safePlay = () => {
+      /* 第36棒：非桌面环境（DSH Go 的 WebView、平板）里宁可不起播，也绝不允许 import 期抛错
+         —— 一次 import failed 会让宿主把整个增强包判成坏的。 */
+      try { play(); } catch (error) { /* 静默：开场动画是锦上添花 */ }
+    };
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', play, { once: true });
+      document.addEventListener('DOMContentLoaded', safePlay, { once: true });
     } else {
-      play();
+      safePlay();
     }
 
     /* 1.0.0 出厂预设（vv 2026-11-19 提供）：两条带「无极调色 + BF3 超高清背景」的预设，
-       注册给本体，由本体在打开预设页时与它自己的 SEED_PRESETS 合并（缺的补、删的不复活）。 */
-    const VISUAL_SEED_PRESETS = JSON.parse([{"id":"pmwrqmwp0","name":"大毁灭者","tags":{"function":"minimal","resolution":"4k","vv":"none","character":"","breathing":"off","scene":"public","motion":"calm"},"config":{"version":3,"theme":{"accent":"#92BCD8"},"ui":{"scale":"2k"},"background":{"preset":"frankfurt","solidColor":"#151517","brightness":100,"breathing":{"enabled":false,"amplitude":12}},"rain":{"enabled":false,"grid":false,"gridBrightness":100,"gridBreathing":{"enabled":false,"amplitude":50},"cellSize":16,"fps":90,"resolution":2160,"density":100,"lengthMin":14,"lengthMax":32,"speed":100,"effect":"rain","charMode":"phosphor","meteorAngleMin":55,"meteorAngleMax":75,"meteorSpeed":100,"meteorTrail":0.9,"meteorMode":"net","headGlow":"glow","opacity":100,"scanMode":"3d","scanSpeed":100,"scanBrightness":100,"breathing":{"enabled":false,"amplitude":12}},"logos":{"preset":"text","enabled":true,"size":150,"corner":"tr","breathing":{"enabled":false,"amplitude":12}},"vv":{"mode":"none","preset":"hk416","live2d":"vector_6701_n","fps":120,"renderScale":"auto","light":{"enabled":true,"radius":50,"brightness":50},"live2dConfig":{"ar15_4508":{"scale":180,"x":-9,"y":52,"eye":true},"ar15mod_n":{"scale":150,"x":1,"y":59,"eye":true},"hk416_3401_n":{"scale":143,"x":3,"y":45,"eye":true},"hk416_3401_d":{"scale":148,"x":0,"y":33,"eye":true},"hk416_805":{"scale":135,"x":1,"y":37,"eye":true},"hk416mod_n":{"scale":155,"x":2,"y":8,"eye":true},"m4_sopmod_ii_4507_n":{"scale":165,"x":1,"y":53,"eye":false},"m4_sopmod_ii_4507_d":{"scale":114,"x":4,"y":0,"eye":false},"m4_sopmod_iimod":{"scale":135,"x":-1,"y":39,"eye":false},"m4a1mod":{"scale":142,"x":2,"y":49,"eye":true},"ro635_4504":{"scale":139,"x":3,"y":37,"eye":true},"ro635mod":{"scale":146,"x":3,"y":49,"eye":true},"ump45mod_n":{"scale":139,"x":0,"y":40,"eye":true},"vector_1901":{"scale":153,"x":16,"y":60,"eye":true},"vector_6701_n":{"scale":170,"x":5,"y":26,"eye":true}},"staticConfig":{"scale":100,"x":0,"y":0},"glance":{"enabled":true,"expression":true},"entrance":true,"breathing":{"enabled":false,"amplitude":12}},"pointer":{"light":{"enabled":true,"brightness":100,"radius":60},"ripple":{"enabled":false,"brightness":100,"radius":550,"mode":"3d","speed":100},"press":{"enabled":true,"brightness":200,"radius":262}},"parallax":{"bg":{"enabled":true,"strength":50},"grid":{"enabled":true,"strength":100},"logos":{"enabled":true,"strength":100},"vv":{"enabled":true,"strength":100},"widget":{"enabled":true,"strength":100}},"tools":{"size":100,"mode":"follow","corner":"tr","margin":10}},"layout":{"positions":{"balance":{"rx":0.8924726486206055,"ry":0.1986214338030134},"status":{"rx":0.8828125,"ry":0.3156071472167969},"clock":{"rx":0.8939999580383301,"ry":0.13094286237444197},"clip-1":{"rx":0.11531639099121094,"ry":0.42127144949776785},"clip-2":{"rx":0.8838828086853028,"ry":0.4840714372907366},"clip-3":{"rx":0.7395898818969726,"ry":0.5327071271623884},"notepad":{"rx":0.836718761920929,"ry":0.17395714896065848}},"scales":{"balance":1,"status":1,"clock":1},"modes":{"balance":"full","status":"full","clock":"minimal","clip-1":"3"},"hidden":["clock","clip-1","clip-2","clip-3","status","balance"],"clipSizes":{"clip-1":{"w":179,"h":144},"clip-2":{"w":184,"h":148},"clip-3":{"w":186,"h":148}},"notepad":{"size":{"w":418,"h":640},"minimized":true}},"prefs":{"boot":true,"toolsAutoRetract":true},"visual":{"dsh-exv-theme-visual":{"version":1,"boot":true,"bootRes":"4k","effects":["chroma","edge","grain","crt","halo","vignette"],"chromaLevel":"std","palette":true,"hue":204,"sat":47,"light":71,"background":"bf3-05","backgroundSize":100,"backgroundX":-16,"backgroundY":100}},"builtin":true,"folder":"增强包"},{"id":"pmwrqstil","name":"压制,转移,突进","tags":{"function":"none","resolution":"4k","vv":"none","character":"","breathing":"on","scene":"public","motion":"calm"},"config":{"version":3,"theme":{"accent":"#61BDFF"},"ui":{"scale":"2k"},"background":{"preset":"frankfurt","solidColor":"#151517","brightness":100,"breathing":{"enabled":true,"amplitude":5}},"rain":{"enabled":false,"grid":false,"gridBrightness":100,"gridBreathing":{"enabled":true,"amplitude":50},"cellSize":16,"fps":90,"resolution":2160,"density":100,"lengthMin":14,"lengthMax":32,"speed":100,"effect":"rain","charMode":"phosphor","meteorAngleMin":55,"meteorAngleMax":75,"meteorSpeed":100,"meteorTrail":0.9,"meteorMode":"net","headGlow":"glow","opacity":100,"scanMode":"3d","scanSpeed":100,"scanBrightness":100,"breathing":{"enabled":false,"amplitude":12}},"logos":{"preset":"default","enabled":false,"size":150,"corner":"tr","breathing":{"enabled":false,"amplitude":12}},"vv":{"mode":"none","preset":"vv","live2d":"vector_6701_n","fps":120,"renderScale":"auto","light":{"enabled":false,"radius":50,"brightness":50},"live2dConfig":{"ar15_4508":{"scale":180,"x":-9,"y":52,"eye":true},"ar15mod_n":{"scale":150,"x":1,"y":59,"eye":true},"hk416_3401_n":{"scale":143,"x":3,"y":45,"eye":true},"hk416_3401_d":{"scale":148,"x":0,"y":33,"eye":true},"hk416_805":{"scale":135,"x":1,"y":37,"eye":true},"hk416mod_n":{"scale":155,"x":2,"y":8,"eye":true},"m4_sopmod_ii_4507_n":{"scale":165,"x":1,"y":53,"eye":false},"m4_sopmod_ii_4507_d":{"scale":114,"x":4,"y":0,"eye":false},"m4_sopmod_iimod":{"scale":135,"x":-1,"y":39,"eye":false},"m4a1mod":{"scale":142,"x":2,"y":49,"eye":true},"ro635_4504":{"scale":139,"x":3,"y":37,"eye":true},"ro635mod":{"scale":146,"x":3,"y":49,"eye":true},"ump45mod_n":{"scale":139,"x":0,"y":40,"eye":true},"vector_1901":{"scale":153,"x":16,"y":60,"eye":true},"vector_6701_n":{"scale":170,"x":5,"y":26,"eye":true}},"staticConfig":{"scale":100,"x":0,"y":0},"glance":{"enabled":true,"expression":true},"entrance":true,"breathing":{"enabled":false,"amplitude":12}},"pointer":{"light":{"enabled":false,"brightness":100,"radius":60},"ripple":{"enabled":false,"brightness":100,"radius":550,"mode":"3d","speed":100},"press":{"enabled":false,"brightness":100,"radius":108}},"parallax":{"bg":{"enabled":true,"strength":100},"grid":{"enabled":true,"strength":100},"logos":{"enabled":true,"strength":100},"vv":{"enabled":true,"strength":100},"widget":{"enabled":true,"strength":100}},"tools":{"size":100,"mode":"follow","corner":"tr","margin":10}},"layout":{"positions":{"balance":{"rx":0.8924726486206055,"ry":0.1986214338030134},"status":{"rx":0.8824101448059082,"ry":0.3676785714285714},"clock":{"rx":0.8939999580383301,"ry":0.13094286237444197},"clip-1":{"rx":0.11531639099121094,"ry":0.42127144949776785},"clip-2":{"rx":0.8838828086853028,"ry":0.4840714372907366},"clip-3":{"rx":0.7395898818969726,"ry":0.5327071271623884},"notepad":{"rx":0.7978945255279541,"ry":0.4961071341378348}},"scales":{"balance":1,"status":1,"clock":1},"modes":{"balance":"full","status":"full","clock":"minimal","clip-1":"3"},"hidden":["clock","clip-1","clip-2","clip-3","balance","status","notepad"],"clipSizes":{"clip-1":{"w":179,"h":144},"clip-2":{"w":184,"h":148},"clip-3":{"w":186,"h":148}},"notepad":{"size":{"w":418,"h":640},"minimized":true}},"prefs":{"boot":true,"toolsAutoRetract":false},"visual":{"dsh-exv-theme-visual":{"version":1,"boot":true,"bootRes":"2k","effects":["chroma","edge","grain","crt","halo","vignette"],"chromaLevel":"soft","palette":true,"hue":205,"sat":100,"light":69,"background":"bf3-03","backgroundSize":100,"backgroundX":-43,"backgroundY":47}},"builtin":true,"folder":"增强包"},{"id":"pmwrrj9mp","name":"超高机动火力组","tags":{"function":"none","resolution":"4k","vv":"none","character":"","breathing":"on","scene":"public","motion":"calm"},"config":{"version":3,"theme":{"accent":"#13EC80"},"ui":{"scale":"2k"},"background":{"preset":"spacexr","solidColor":"#151517","brightness":45,"breathing":{"enabled":false,"amplitude":12}},"rain":{"enabled":true,"grid":true,"gridBrightness":100,"gridBreathing":{"enabled":true,"amplitude":50},"cellSize":20,"fps":120,"resolution":2160,"density":40,"lengthMin":14,"lengthMax":32,"speed":100,"effect":"meteor","charMode":"phosphor","meteorAngleMin":45,"meteorAngleMax":70,"meteorSpeed":95,"meteorTrail":2,"meteorMode":"net","headGlow":"streak","opacity":100,"scanMode":"3d","scanSpeed":130,"scanBrightness":100,"breathing":{"enabled":true,"amplitude":12}},"logos":{"preset":"default","enabled":false,"size":150,"corner":"tr","breathing":{"enabled":false,"amplitude":12}},"vv":{"mode":"none","preset":"vv","live2d":"vector_6701_n","fps":120,"renderScale":"auto","light":{"enabled":false,"radius":50,"brightness":50},"live2dConfig":{"ar15_4508":{"scale":180,"x":-9,"y":52,"eye":true},"ar15mod_n":{"scale":150,"x":1,"y":59,"eye":true},"hk416_3401_n":{"scale":143,"x":3,"y":45,"eye":true},"hk416_3401_d":{"scale":148,"x":0,"y":33,"eye":true},"hk416_805":{"scale":135,"x":1,"y":37,"eye":true},"hk416mod_n":{"scale":155,"x":2,"y":8,"eye":true},"m4_sopmod_ii_4507_n":{"scale":165,"x":1,"y":53,"eye":false},"m4_sopmod_ii_4507_d":{"scale":114,"x":4,"y":0,"eye":false},"m4_sopmod_iimod":{"scale":135,"x":-1,"y":39,"eye":false},"m4a1mod":{"scale":142,"x":2,"y":49,"eye":true},"ro635_4504":{"scale":139,"x":3,"y":37,"eye":true},"ro635mod":{"scale":146,"x":3,"y":49,"eye":true},"ump45mod_n":{"scale":139,"x":0,"y":40,"eye":true},"vector_1901":{"scale":153,"x":16,"y":60,"eye":true},"vector_6701_n":{"scale":170,"x":5,"y":26,"eye":true}},"staticConfig":{"scale":100,"x":0,"y":0},"glance":{"enabled":true,"expression":true},"entrance":true,"breathing":{"enabled":true,"amplitude":12}},"pointer":{"light":{"enabled":false,"brightness":100,"radius":60},"ripple":{"enabled":true,"brightness":150,"radius":200,"mode":"3d","speed":80},"press":{"enabled":false,"brightness":100,"radius":108}},"parallax":{"bg":{"enabled":false,"strength":100},"grid":{"enabled":true,"strength":100},"logos":{"enabled":true,"strength":100},"vv":{"enabled":true,"strength":100},"widget":{"enabled":true,"strength":100}},"tools":{"size":120,"mode":"follow","corner":"tr","margin":10}},"layout":{"positions":{"balance":{"rx":0.8924726486206055,"ry":0.1986214338030134},"status":{"rx":0.8824101448059082,"ry":0.3676785714285714},"clock":{"rx":0.8939999580383301,"ry":0.13094286237444197},"clip-1":{"rx":0.11531639099121094,"ry":0.42127144949776785},"clip-2":{"rx":0.8838828086853028,"ry":0.4840714372907366},"clip-3":{"rx":0.7395898818969726,"ry":0.5327071271623884},"notepad":{"rx":0.7978945255279541,"ry":0.4961071341378348}},"scales":{"balance":1,"status":1,"clock":1},"modes":{"balance":"full","status":"full","clock":"minimal","clip-1":"3"},"hidden":["clock","clip-1","clip-2","clip-3","balance","status","notepad"],"clipSizes":{"clip-1":{"w":179,"h":144},"clip-2":{"w":184,"h":148},"clip-3":{"w":186,"h":148}},"notepad":{"size":{"w":418,"h":640},"minimized":true}},"prefs":{"boot":true,"toolsAutoRetract":true},"visual":{"dsh-exv-theme-visual":{"version":1,"boot":true,"bootRes":"4k","effects":["chroma","halo","vignette"],"chromaLevel":"strong","palette":true,"hue":150,"sat":85,"light":50,"background":"bf3-02","backgroundSize":100,"backgroundX":100,"backgroundY":47}},"builtin":true,"folder":"增强包"}]);
+       注册给本体，由本体在打开预设页时与它自己的 SEED_PRESETS 合并（缺的补、删的不复活）。
+       2026-12-04 第33棒修：这里以前把「JSON 数组」直接塞进 parse 的括号里（数组字面量当参数），
+       于是 factory 每加载一次就在最后一行抛一次 Unexpected token 'o'。
+       宿主会把这一条判成 import failed 并可能重试导入 —— 每重试一次都是新实例，
+       ensureBackground 一看「本地背景列表还是空的」就把背景层拆掉（这是「导入后不生效」的根因之一）。
+       现在注入的是「JSON 文本的字符串字面量」，parse 一个字符串，永远成立。
+       （2026-12-05 第36棒：生成器末尾加了构建期护栏，这种写法以后再出现会直接让构建失败。） */
+    const VISUAL_SEED_PRESETS = JSON.parse("[{\"id\":\"pmwrqmwp0\",\"name\":\"大毁灭者\",\"tags\":{\"function\":\"minimal\",\"resolution\":\"4k\",\"vv\":\"none\",\"character\":\"\",\"breathing\":\"off\",\"scene\":\"public\",\"motion\":\"calm\"},\"config\":{\"version\":3,\"theme\":{\"accent\":\"#92BCD8\"},\"ui\":{\"scale\":\"2k\"},\"background\":{\"preset\":\"frankfurt\",\"solidColor\":\"#151517\",\"brightness\":100,\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"rain\":{\"enabled\":false,\"grid\":false,\"gridBrightness\":100,\"gridBreathing\":{\"enabled\":false,\"amplitude\":50},\"cellSize\":16,\"fps\":90,\"resolution\":2160,\"density\":100,\"lengthMin\":14,\"lengthMax\":32,\"speed\":100,\"effect\":\"rain\",\"charMode\":\"phosphor\",\"meteorAngleMin\":55,\"meteorAngleMax\":75,\"meteorSpeed\":100,\"meteorTrail\":0.9,\"meteorMode\":\"net\",\"headGlow\":\"glow\",\"opacity\":100,\"scanMode\":\"3d\",\"scanSpeed\":100,\"scanBrightness\":100,\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"logos\":{\"preset\":\"text\",\"enabled\":true,\"size\":150,\"corner\":\"tr\",\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"vv\":{\"mode\":\"none\",\"preset\":\"hk416\",\"live2d\":\"vector_6701_n\",\"fps\":120,\"renderScale\":\"auto\",\"light\":{\"enabled\":true,\"radius\":50,\"brightness\":50},\"live2dConfig\":{\"ar15_4508\":{\"scale\":180,\"x\":-9,\"y\":52,\"eye\":true},\"ar15mod_n\":{\"scale\":150,\"x\":1,\"y\":59,\"eye\":true},\"hk416_3401_n\":{\"scale\":143,\"x\":3,\"y\":45,\"eye\":true},\"hk416_3401_d\":{\"scale\":148,\"x\":0,\"y\":33,\"eye\":true},\"hk416_805\":{\"scale\":135,\"x\":1,\"y\":37,\"eye\":true},\"hk416mod_n\":{\"scale\":155,\"x\":2,\"y\":8,\"eye\":true},\"m4_sopmod_ii_4507_n\":{\"scale\":165,\"x\":1,\"y\":53,\"eye\":false},\"m4_sopmod_ii_4507_d\":{\"scale\":114,\"x\":4,\"y\":0,\"eye\":false},\"m4_sopmod_iimod\":{\"scale\":135,\"x\":-1,\"y\":39,\"eye\":false},\"m4a1mod\":{\"scale\":142,\"x\":2,\"y\":49,\"eye\":true},\"ro635_4504\":{\"scale\":139,\"x\":3,\"y\":37,\"eye\":true},\"ro635mod\":{\"scale\":146,\"x\":3,\"y\":49,\"eye\":true},\"ump45mod_n\":{\"scale\":139,\"x\":0,\"y\":40,\"eye\":true},\"vector_1901\":{\"scale\":153,\"x\":16,\"y\":60,\"eye\":true},\"vector_6701_n\":{\"scale\":170,\"x\":5,\"y\":26,\"eye\":true}},\"staticConfig\":{\"scale\":100,\"x\":0,\"y\":0},\"glance\":{\"enabled\":true,\"expression\":true},\"entrance\":true,\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"pointer\":{\"light\":{\"enabled\":true,\"brightness\":100,\"radius\":60},\"ripple\":{\"enabled\":false,\"brightness\":100,\"radius\":550,\"mode\":\"3d\",\"speed\":100},\"press\":{\"enabled\":true,\"brightness\":200,\"radius\":262}},\"parallax\":{\"bg\":{\"enabled\":true,\"strength\":50},\"grid\":{\"enabled\":true,\"strength\":100},\"logos\":{\"enabled\":true,\"strength\":100},\"vv\":{\"enabled\":true,\"strength\":100},\"widget\":{\"enabled\":true,\"strength\":100}},\"tools\":{\"size\":100,\"mode\":\"follow\",\"corner\":\"tr\",\"margin\":10}},\"layout\":{\"positions\":{\"balance\":{\"rx\":0.8924726486206055,\"ry\":0.1986214338030134},\"status\":{\"rx\":0.8828125,\"ry\":0.3156071472167969},\"clock\":{\"rx\":0.8939999580383301,\"ry\":0.13094286237444197},\"clip-1\":{\"rx\":0.11531639099121094,\"ry\":0.42127144949776785},\"clip-2\":{\"rx\":0.8838828086853028,\"ry\":0.4840714372907366},\"clip-3\":{\"rx\":0.7395898818969726,\"ry\":0.5327071271623884},\"notepad\":{\"rx\":0.836718761920929,\"ry\":0.17395714896065848}},\"scales\":{\"balance\":1,\"status\":1,\"clock\":1},\"modes\":{\"balance\":\"full\",\"status\":\"full\",\"clock\":\"minimal\",\"clip-1\":\"3\"},\"hidden\":[\"clock\",\"clip-1\",\"clip-2\",\"clip-3\",\"status\",\"balance\"],\"clipSizes\":{\"clip-1\":{\"w\":179,\"h\":144},\"clip-2\":{\"w\":184,\"h\":148},\"clip-3\":{\"w\":186,\"h\":148}},\"notepad\":{\"size\":{\"w\":418,\"h\":640},\"minimized\":true}},\"prefs\":{\"boot\":true,\"toolsAutoRetract\":true},\"visual\":{\"dsh-exv-theme-visual\":{\"version\":1,\"boot\":true,\"bootRes\":\"4k\",\"effects\":[\"chroma\",\"edge\",\"grain\",\"crt\",\"halo\",\"vignette\"],\"chromaLevel\":\"std\",\"palette\":true,\"hue\":204,\"sat\":47,\"light\":71,\"background\":\"bf3-05\",\"backgroundSize\":100,\"backgroundX\":-16,\"backgroundY\":100}},\"builtin\":true,\"folder\":\"增强包\"},{\"id\":\"pmwrqstil\",\"name\":\"压制,转移,突进\",\"tags\":{\"function\":\"none\",\"resolution\":\"4k\",\"vv\":\"none\",\"character\":\"\",\"breathing\":\"on\",\"scene\":\"public\",\"motion\":\"calm\"},\"config\":{\"version\":3,\"theme\":{\"accent\":\"#61BDFF\"},\"ui\":{\"scale\":\"2k\"},\"background\":{\"preset\":\"frankfurt\",\"solidColor\":\"#151517\",\"brightness\":100,\"breathing\":{\"enabled\":true,\"amplitude\":5}},\"rain\":{\"enabled\":false,\"grid\":false,\"gridBrightness\":100,\"gridBreathing\":{\"enabled\":true,\"amplitude\":50},\"cellSize\":16,\"fps\":90,\"resolution\":2160,\"density\":100,\"lengthMin\":14,\"lengthMax\":32,\"speed\":100,\"effect\":\"rain\",\"charMode\":\"phosphor\",\"meteorAngleMin\":55,\"meteorAngleMax\":75,\"meteorSpeed\":100,\"meteorTrail\":0.9,\"meteorMode\":\"net\",\"headGlow\":\"glow\",\"opacity\":100,\"scanMode\":\"3d\",\"scanSpeed\":100,\"scanBrightness\":100,\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"logos\":{\"preset\":\"default\",\"enabled\":false,\"size\":150,\"corner\":\"tr\",\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"vv\":{\"mode\":\"none\",\"preset\":\"vv\",\"live2d\":\"vector_6701_n\",\"fps\":120,\"renderScale\":\"auto\",\"light\":{\"enabled\":false,\"radius\":50,\"brightness\":50},\"live2dConfig\":{\"ar15_4508\":{\"scale\":180,\"x\":-9,\"y\":52,\"eye\":true},\"ar15mod_n\":{\"scale\":150,\"x\":1,\"y\":59,\"eye\":true},\"hk416_3401_n\":{\"scale\":143,\"x\":3,\"y\":45,\"eye\":true},\"hk416_3401_d\":{\"scale\":148,\"x\":0,\"y\":33,\"eye\":true},\"hk416_805\":{\"scale\":135,\"x\":1,\"y\":37,\"eye\":true},\"hk416mod_n\":{\"scale\":155,\"x\":2,\"y\":8,\"eye\":true},\"m4_sopmod_ii_4507_n\":{\"scale\":165,\"x\":1,\"y\":53,\"eye\":false},\"m4_sopmod_ii_4507_d\":{\"scale\":114,\"x\":4,\"y\":0,\"eye\":false},\"m4_sopmod_iimod\":{\"scale\":135,\"x\":-1,\"y\":39,\"eye\":false},\"m4a1mod\":{\"scale\":142,\"x\":2,\"y\":49,\"eye\":true},\"ro635_4504\":{\"scale\":139,\"x\":3,\"y\":37,\"eye\":true},\"ro635mod\":{\"scale\":146,\"x\":3,\"y\":49,\"eye\":true},\"ump45mod_n\":{\"scale\":139,\"x\":0,\"y\":40,\"eye\":true},\"vector_1901\":{\"scale\":153,\"x\":16,\"y\":60,\"eye\":true},\"vector_6701_n\":{\"scale\":170,\"x\":5,\"y\":26,\"eye\":true}},\"staticConfig\":{\"scale\":100,\"x\":0,\"y\":0},\"glance\":{\"enabled\":true,\"expression\":true},\"entrance\":true,\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"pointer\":{\"light\":{\"enabled\":false,\"brightness\":100,\"radius\":60},\"ripple\":{\"enabled\":false,\"brightness\":100,\"radius\":550,\"mode\":\"3d\",\"speed\":100},\"press\":{\"enabled\":false,\"brightness\":100,\"radius\":108}},\"parallax\":{\"bg\":{\"enabled\":true,\"strength\":100},\"grid\":{\"enabled\":true,\"strength\":100},\"logos\":{\"enabled\":true,\"strength\":100},\"vv\":{\"enabled\":true,\"strength\":100},\"widget\":{\"enabled\":true,\"strength\":100}},\"tools\":{\"size\":100,\"mode\":\"follow\",\"corner\":\"tr\",\"margin\":10}},\"layout\":{\"positions\":{\"balance\":{\"rx\":0.8924726486206055,\"ry\":0.1986214338030134},\"status\":{\"rx\":0.8824101448059082,\"ry\":0.3676785714285714},\"clock\":{\"rx\":0.8939999580383301,\"ry\":0.13094286237444197},\"clip-1\":{\"rx\":0.11531639099121094,\"ry\":0.42127144949776785},\"clip-2\":{\"rx\":0.8838828086853028,\"ry\":0.4840714372907366},\"clip-3\":{\"rx\":0.7395898818969726,\"ry\":0.5327071271623884},\"notepad\":{\"rx\":0.7978945255279541,\"ry\":0.4961071341378348}},\"scales\":{\"balance\":1,\"status\":1,\"clock\":1},\"modes\":{\"balance\":\"full\",\"status\":\"full\",\"clock\":\"minimal\",\"clip-1\":\"3\"},\"hidden\":[\"clock\",\"clip-1\",\"clip-2\",\"clip-3\",\"balance\",\"status\",\"notepad\"],\"clipSizes\":{\"clip-1\":{\"w\":179,\"h\":144},\"clip-2\":{\"w\":184,\"h\":148},\"clip-3\":{\"w\":186,\"h\":148}},\"notepad\":{\"size\":{\"w\":418,\"h\":640},\"minimized\":true}},\"prefs\":{\"boot\":true,\"toolsAutoRetract\":false},\"visual\":{\"dsh-exv-theme-visual\":{\"version\":1,\"boot\":true,\"bootRes\":\"2k\",\"effects\":[\"chroma\",\"edge\",\"grain\",\"crt\",\"halo\",\"vignette\"],\"chromaLevel\":\"soft\",\"palette\":true,\"hue\":205,\"sat\":100,\"light\":69,\"background\":\"bf3-03\",\"backgroundSize\":100,\"backgroundX\":-43,\"backgroundY\":47}},\"builtin\":true,\"folder\":\"增强包\"},{\"id\":\"pmwrrj9mp\",\"name\":\"超高机动火力组\",\"tags\":{\"function\":\"none\",\"resolution\":\"4k\",\"vv\":\"none\",\"character\":\"\",\"breathing\":\"on\",\"scene\":\"public\",\"motion\":\"calm\"},\"config\":{\"version\":3,\"theme\":{\"accent\":\"#13EC80\"},\"ui\":{\"scale\":\"2k\"},\"background\":{\"preset\":\"spacexr\",\"solidColor\":\"#151517\",\"brightness\":45,\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"rain\":{\"enabled\":true,\"grid\":true,\"gridBrightness\":100,\"gridBreathing\":{\"enabled\":true,\"amplitude\":50},\"cellSize\":20,\"fps\":120,\"resolution\":2160,\"density\":40,\"lengthMin\":14,\"lengthMax\":32,\"speed\":100,\"effect\":\"meteor\",\"charMode\":\"phosphor\",\"meteorAngleMin\":45,\"meteorAngleMax\":70,\"meteorSpeed\":95,\"meteorTrail\":2,\"meteorMode\":\"net\",\"headGlow\":\"streak\",\"opacity\":100,\"scanMode\":\"3d\",\"scanSpeed\":130,\"scanBrightness\":100,\"breathing\":{\"enabled\":true,\"amplitude\":12}},\"logos\":{\"preset\":\"default\",\"enabled\":false,\"size\":150,\"corner\":\"tr\",\"breathing\":{\"enabled\":false,\"amplitude\":12}},\"vv\":{\"mode\":\"none\",\"preset\":\"vv\",\"live2d\":\"vector_6701_n\",\"fps\":120,\"renderScale\":\"auto\",\"light\":{\"enabled\":false,\"radius\":50,\"brightness\":50},\"live2dConfig\":{\"ar15_4508\":{\"scale\":180,\"x\":-9,\"y\":52,\"eye\":true},\"ar15mod_n\":{\"scale\":150,\"x\":1,\"y\":59,\"eye\":true},\"hk416_3401_n\":{\"scale\":143,\"x\":3,\"y\":45,\"eye\":true},\"hk416_3401_d\":{\"scale\":148,\"x\":0,\"y\":33,\"eye\":true},\"hk416_805\":{\"scale\":135,\"x\":1,\"y\":37,\"eye\":true},\"hk416mod_n\":{\"scale\":155,\"x\":2,\"y\":8,\"eye\":true},\"m4_sopmod_ii_4507_n\":{\"scale\":165,\"x\":1,\"y\":53,\"eye\":false},\"m4_sopmod_ii_4507_d\":{\"scale\":114,\"x\":4,\"y\":0,\"eye\":false},\"m4_sopmod_iimod\":{\"scale\":135,\"x\":-1,\"y\":39,\"eye\":false},\"m4a1mod\":{\"scale\":142,\"x\":2,\"y\":49,\"eye\":true},\"ro635_4504\":{\"scale\":139,\"x\":3,\"y\":37,\"eye\":true},\"ro635mod\":{\"scale\":146,\"x\":3,\"y\":49,\"eye\":true},\"ump45mod_n\":{\"scale\":139,\"x\":0,\"y\":40,\"eye\":true},\"vector_1901\":{\"scale\":153,\"x\":16,\"y\":60,\"eye\":true},\"vector_6701_n\":{\"scale\":170,\"x\":5,\"y\":26,\"eye\":true}},\"staticConfig\":{\"scale\":100,\"x\":0,\"y\":0},\"glance\":{\"enabled\":true,\"expression\":true},\"entrance\":true,\"breathing\":{\"enabled\":true,\"amplitude\":12}},\"pointer\":{\"light\":{\"enabled\":false,\"brightness\":100,\"radius\":60},\"ripple\":{\"enabled\":true,\"brightness\":150,\"radius\":200,\"mode\":\"3d\",\"speed\":80},\"press\":{\"enabled\":false,\"brightness\":100,\"radius\":108}},\"parallax\":{\"bg\":{\"enabled\":false,\"strength\":100},\"grid\":{\"enabled\":true,\"strength\":100},\"logos\":{\"enabled\":true,\"strength\":100},\"vv\":{\"enabled\":true,\"strength\":100},\"widget\":{\"enabled\":true,\"strength\":100}},\"tools\":{\"size\":120,\"mode\":\"follow\",\"corner\":\"tr\",\"margin\":10}},\"layout\":{\"positions\":{\"balance\":{\"rx\":0.8924726486206055,\"ry\":0.1986214338030134},\"status\":{\"rx\":0.8824101448059082,\"ry\":0.3676785714285714},\"clock\":{\"rx\":0.8939999580383301,\"ry\":0.13094286237444197},\"clip-1\":{\"rx\":0.11531639099121094,\"ry\":0.42127144949776785},\"clip-2\":{\"rx\":0.8838828086853028,\"ry\":0.4840714372907366},\"clip-3\":{\"rx\":0.7395898818969726,\"ry\":0.5327071271623884},\"notepad\":{\"rx\":0.7978945255279541,\"ry\":0.4961071341378348}},\"scales\":{\"balance\":1,\"status\":1,\"clock\":1},\"modes\":{\"balance\":\"full\",\"status\":\"full\",\"clock\":\"minimal\",\"clip-1\":\"3\"},\"hidden\":[\"clock\",\"clip-1\",\"clip-2\",\"clip-3\",\"balance\",\"status\",\"notepad\"],\"clipSizes\":{\"clip-1\":{\"w\":179,\"h\":144},\"clip-2\":{\"w\":184,\"h\":148},\"clip-3\":{\"w\":186,\"h\":148}},\"notepad\":{\"size\":{\"w\":418,\"h\":640},\"minimized\":true}},\"prefs\":{\"boot\":true,\"toolsAutoRetract\":true},\"visual\":{\"dsh-exv-theme-visual\":{\"version\":1,\"boot\":true,\"bootRes\":\"4k\",\"effects\":[\"chroma\",\"halo\",\"vignette\"],\"chromaLevel\":\"strong\",\"palette\":true,\"hue\":150,\"sat\":85,\"light\":50,\"background\":\"bf3-02\",\"backgroundSize\":100,\"backgroundX\":100,\"backgroundY\":47}},\"builtin\":true,\"folder\":\"增强包\"}]");
     try {
       const seedList = window.__DSH_EXV_PRESET_SEEDS__ = window.__DSH_EXV_PRESET_SEEDS__ || [];
       VISUAL_SEED_PRESETS.forEach((preset) => {

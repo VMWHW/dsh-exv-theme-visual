@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
        基座「其他 / 开场动画」关掉时仍然不接管；单击 / 按键 / 页面隐藏 / 16s 兜底收场。 */
     const CFG_KEY = 'dsh-exv-visual.config.v1';
     /* 在跑哪一版：Console 里敲 __DSH_EXV_VISUAL_BUILD__ 就能看到；调试缓存问题时靠它。 */
-    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-05T15:55:12.305Z";
+    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-07T14:35:46.437Z";
     const LEGACY_BOOT_KEY = 'dsh-exv-visual-boot';
     /* 开场动画渲染档位（2.6.1 起可选 2K / 4K）：渲染画布固定 16:9，
        显示时用 CSS contain 缩到窗口大小。4K = 3840×2160。 */
@@ -191,12 +191,55 @@ window.__ModuleLoader__.load({
     const FX_FILTER_UI = 'dsh-visual-fx-ui';
     const FX_FILTER_BG = 'dsh-visual-fx-bg';
     const FX_FILTER_BGONLY = 'dsh-visual-fx-bgonly';
+    /* 主色取值：先问基座（__DSH_EXV_ACCENT__ 就是「已经落盘并且在用的那一份」），
+       再退到 --dsh-accent 计算值，最后才是出厂青。
+       为什么要加第一顺位（第38棒根因）：客户端插件的加载顺序是
+       … theme-visual → parallax-bg → flat-corners → cyan-theme …，视觉包排在主题包前面，
+       它建光晕滤镜时 --dsh-accent 还没写上，于是所有「烤进 SVG」的颜色都落到了出厂青 ——
+       换完主题色重启，光晕还是青的（大多数人看到的「大多数地方没变」就是这个）。 */
     const fxAccentRgb = () => {
+      const hexOf = (value) => {
+        const text = String(value || '').trim();
+        return /^#[0-9A-Fa-f]{6}$/.test(text) ? text.toUpperCase() : '';
+      };
+      let hex = '';
       try {
-        const value = getComputedStyle(document.documentElement).getPropertyValue('--dsh-accent').trim();
-        const hex = /^#[0-9A-Fa-f]{6}$/.test(value) ? value : '#00FFF0';
-        return { hex: hex.toUpperCase(), r: parseInt(hex.slice(1, 3), 16), g: parseInt(hex.slice(3, 5), 16), b: parseInt(hex.slice(5, 7), 16) };
-      } catch (error) { return { hex: '#00FFF0', r: 0, g: 255, b: 240 }; }
+        const api = window.__DSH_EXV_ACCENT__;
+        if (api && typeof api.get === 'function') hex = hexOf(api.get());
+      } catch (error) { /* ignore */ }
+      if (!hex) {
+        try { hex = hexOf(getComputedStyle(document.documentElement).getPropertyValue('--dsh-accent')); } catch (error) { /* ignore */ }
+      }
+      if (!hex) hex = '#00FFF0';
+      return { hex, r: parseInt(hex.slice(1, 3), 16), g: parseInt(hex.slice(3, 5), 16), b: parseInt(hex.slice(5, 7), 16) };
+    };
+    /* 主色对账：把「已经烤进 defs 的颜色」和当前主色比一比，不一致就重烤。
+       基座是启动时才写主色，写早写晚取决于插件加载顺序，所以不能只在建层时烤一次。
+       返回 true 表示这一轮真的换过色（排障用）。 */
+    const fxFlareRetint = () => {
+      try {
+        if (!fxFlare.on) return false;
+        const accent = fxAccentRgb();
+        const defs = document.getElementById(FX_FLARE_DEFS_ID);
+        if (defs
+          && defs.getAttribute('data-accent') === accent.hex
+          && defs.getAttribute('data-sigma') === String(fxFlare.sigma)) return false;
+        fxFlareNeedDefs();
+        /* 只换 defs 里的内容，Chromium 有可能继续用上一次解析好的 url(#id) 滤镜；
+           把层从 body 上挪一下（摘了再挂）等于强制它重新解析一次。 */
+        const layer = fxFlare.layer || document.getElementById(FX_FLARE_LAYER_ID);
+        if (layer && document.body && layer.parentNode) document.body.appendChild(layer);
+        /* 角标 / 实心态那层：光型图是按主色烤进 data URL 的（缓存 key 带主色）。
+           换色瞬间旧 key 的图还在、新 key 的图要先解码，中间会有一帧没光；
+           这里清空缓存并强制重画，让它立刻按新主色重新烤一遍。 */
+        try {
+          fxCorner.sprites = {};
+          fxCorner.spriteOrder = [];
+          fxCorner.sig = '';
+        } catch (error) { /* ignore */ }
+        fxLog({ t: Date.now(), ok: true, stage: 'halo-retint', effects: 'halo', message: '光晕染色更新为 ' + accent.hex });
+        return true;
+      } catch (error) { return false; }
     };
     const fxParseColor = (text) => {
       /* 注意：这是在模板字符串里生成的代码，正则里的反斜杠会被吃掉，
@@ -220,7 +263,7 @@ window.__ModuleLoader__.load({
     const FX_FLARE_LAYER_ID = 'dsh-exv-flare-layer';
     const FX_FLARE_DEFS_ID = 'dsh-exv-flare-defs';
     const FX_FLARE_FILTER_ID = 'dsh-exv-flare-filter';
-    const fxFlare = { layer: null, defs: null, sigma: 52, maskKey: '', islands: [], timer: 0, guard: 0, degraded: 0, on: false, cornerStats: null };
+    const fxFlare = { layer: null, defs: null, sigma: 52, maskKey: '', islands: [], noglow: [], ink: [], timer: 0, guard: 0, retint: 0, degraded: 0, on: false, cornerStats: null };
     /* 滤镜定义（第33棒·第五版，可读性版）：
        亮度 → 阈值（只留高光）→ 形态学腐蚀（把 1~2px 的细笔画：文字、1px 描边、细直线整条剔掉）
        → 大面积梯度压制（整片糊开后还亮的说明是大块，权重压低）→ 水平拉丝 → 按主色染色 → screen 叠回。
@@ -328,38 +371,161 @@ window.__ModuleLoader__.load({
       } catch (error) { /* ignore */ }
       return out;
     };
-    /* 洞里的浮层（背景编辑面板 / 弹窗）要「重新点亮」：
-       mask 用 evenodd，外框 + 洞 + 岛 = 三层，岛里的像素又回到被滤镜处理的那一侧。
-       这是「背景菜单里按钮/灯/滑块没有光晕」的根因修复（vv 2026-12-05 真机 diag：
-       洞 696,116,1442,1122 把面板 700..1860 整个包住了）。 */
-    const fxFlareMaskUrl = (hole, islands) => {
+    /* 时间轴（时钟 / 峰谷上沿那根「直尺」）不参与光晕（vv 2026-12-07）：
+       直尺上的中心指针、三角游标和大刻本身就是「小而亮」的像素，正好是像素光晕的拉丝源 ——
+       滚动的刻度会被整根拉成一块「卡片等宽、指针等高」的渐变矩形，压在卡片上。
+       vv 的判断是「这块干脆不要光晕」，所以组件自己在时间轴上挂 data-dsh-noglow，
+       这里把这些矩形从「可见区」里扣掉：在正文洞里、在岛里、在洞外，都按同一套几何算。
+       .dsh-clock-ruler / .dsh-clock-mark 是给旧本体留的兜底（新本体两处都带 data-dsh-noglow）。 */
+    const FX_NOGLOW_SEL = '[data-dsh-noglow], .dsh-clock-ruler, .dsh-clock-mark';
+    const FX_NOGLOW_PAD = 8;   /* 指针的 box-shadow（0 0 6px / 16px）会溢出直尺轮廓，多抠 8px 才干净 */
+    const fxFlareNoGlow = () => {
+      const out = [];
+      try {
+        const vw = Math.max(1, Math.round(window.innerWidth || 1));
+        const vh = Math.max(1, Math.round(window.innerHeight || 1));
+        Array.prototype.slice.call(document.querySelectorAll(FX_NOGLOW_SEL)).forEach((el) => {
+          try {
+            const cs = window.getComputedStyle(el);
+            if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return;
+            if (Number(cs.opacity) < 0.05) return;
+            const r = el.getBoundingClientRect();
+            if (r.width < 2 || r.height < 2) return;
+            if (r.right < -4 || r.left > vw + 4 || r.bottom < -4 || r.top > vh + 4) return;
+            const x = Math.max(0, Math.round(r.left) - FX_NOGLOW_PAD);
+            const y = Math.max(0, Math.round(r.top) - FX_NOGLOW_PAD);
+            const right = Math.min(vw, Math.round(r.right) + FX_NOGLOW_PAD);
+            const bottom = Math.min(vh, Math.round(r.bottom) + FX_NOGLOW_PAD);
+            if (right - x < 2 || bottom - y < 2) return;
+            out.push({ x, y, w: right - x, h: bottom - y });
+          } catch (error) { /* ignore */ }
+        });
+      } catch (error) { /* ignore */ }
+      return out;
+    };
+    /* 实心高亮里的黑字要「留白」给光晕（vv 2026-12-07 的方案）：
+       目前可读性差的都是「一大坨纯色主色矩形 + 中间的黑色字」—— 光晕层盖在最上面，
+       填充本身是亮源、拉出来的横向辉光会横穿黑字，把字洗成灰的。
+       处理：找出「背景≈主色实心 + 文字是深色」的形状，把它的矩形从光晕可见区里扣掉：
+       形状内部不再吃辉光（字保持纯黑），形状外围的拉丝照旧（外面背景是暗的，光晕看得见）。
+       只在「实心填充 + 深色字」的组合上生效，浅色字 / 半透明填充 / 大片暗背景都不动。
+       （试过在滤镜里做「细暗笔画保护」，会把所有按钮和细线描一圈黑边，已撤。） */
+    const FX_INK_SEL = 'button, [role="button"], [role="tab"], [role="menuitem"], [aria-current="true"], [data-active], [data-tone="solid"], [class*="dsh-"]';
+    const fxFlareInkHoles = () => {
+      const out = [];
+      try {
+        const accent = fxAccentRgb();
+        const vw = Math.max(1, Math.round(window.innerWidth || 1));
+        const vh = Math.max(1, Math.round(window.innerHeight || 1));
+        Array.prototype.slice.call(document.querySelectorAll(FX_INK_SEL)).forEach((el) => {
+          try {
+            if (!el || !el.isConnected) return;
+            const r = el.getBoundingClientRect();
+            if (r.width < 16 || r.height < 12) return;
+            if (r.width > 1200 || r.height > 320) return;
+            if (r.right < 0 || r.left > vw || r.bottom < 0 || r.top > vh) return;
+            const cs = window.getComputedStyle(el);
+            if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) < 0.2) return;
+            const bg = fxParseColor(cs.backgroundColor);
+            if (!bg || bg.a < 0.55) return;                       /* 只认实心填充 */
+            if (!fxNear(bg, accent, 44)) return;                  /* 填充必须就是主色 */
+            const fg = fxParseColor(cs.color);
+            if (!fg) return;
+            if ((0.30 * fg.r + 0.59 * fg.g + 0.11 * fg.b) > 96) return;   /* 只保护深色字 */
+            if (!String(el.textContent || '').trim()) return;      /* 没字就不用保护 */
+            out.push({
+              x: Math.round(r.left),
+              y: Math.round(r.top),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+            });
+          } catch (error) { /* ignore */ }
+        });
+      } catch (error) { /* ignore */ }
+      return out;
+    };
+    /* 矩形差集：rect 减掉 cut，返回剩下的块（最多 4 块）。
+       洞 / 岛 / 不发光区都用这套几何算，比「多画几条路径靠 evenodd 奇偶」稳：
+       两个岛重叠、或者被扣的区正好压在洞与岛的交界上，奇偶都会翻错。 */
+    const fxRectMinus = (rect, cut) => {
+      const x1 = Math.max(rect.x, cut.x);
+      const y1 = Math.max(rect.y, cut.y);
+      const x2 = Math.min(rect.x + rect.w, cut.x + cut.w);
+      const y2 = Math.min(rect.y + rect.h, cut.y + cut.h);
+      if (x2 <= x1 || y2 <= y1) return [rect];
+      const out = [];
+      const r1 = rect.x;
+      const r2 = rect.x + rect.w;
+      const t1 = rect.y;
+      const t2 = rect.y + rect.h;
+      if (y1 > t1) out.push({ x: r1, y: t1, w: r2 - r1, h: y1 - t1 });
+      if (y2 < t2) out.push({ x: r1, y: y2, w: r2 - r1, h: t2 - y2 });
+      if (x1 > r1) out.push({ x: r1, y: y1, w: x1 - r1, h: y2 - y1 });
+      if (x2 < r2) out.push({ x: x2, y: y1, w: r2 - x2, h: y2 - y1 });
+      return out;
+    };
+    const fxRectMinusAll = (rects, cuts) => {
+      let out = rects;
+      (cuts || []).forEach((cut) => {
+        const next = [];
+        out.forEach((rect) => { next.push.apply(next, fxRectMinus(rect, cut)); });
+        out = next;
+      });
+      return out;
+    };
+    /* 可见区 = 全窗 − 正文洞 + 洞里重新点亮的岛 − 不发光区。
+       第35棒以前直接叠「外框 + 洞 + 岛」三条路径靠 evenodd 算，这回把矩形先算成互不相交的块
+       再拼，岛重叠、扣区跨洞这些情况都不会翻错。 */
+    const fxFlareMaskUrl = (hole, islands, noglow, inkHoles) => {
       const w = Math.max(1, Math.round(window.innerWidth || 1));
       const h = Math.max(1, Math.round(window.innerHeight || 1));
-      let d = 'M0 0H' + w + 'V' + h + 'H0Z';
-      if (hole) d += ' M' + hole.x + ' ' + hole.y + 'H' + (hole.x + hole.w) + 'V' + (hole.y + hole.h) + 'H' + hole.x + 'Z';
-      (islands || []).forEach((r) => {
-        d += ' M' + r.x + ' ' + r.y + 'H' + (r.x + r.w) + 'V' + (r.y + r.h) + 'H' + r.x + 'Z';
+      const pieces = [];
+      const push = (rect) => {
+        if (!rect || rect.w < 2 || rect.h < 2) return;
+        let rest = [rect];
+        pieces.forEach((p) => { rest = fxRectMinusAll(rest, [p]); });
+        rest.forEach((r) => { if (r.w >= 2 && r.h >= 2) pieces.push(r); });
+      };
+      if (!hole) push({ x: 0, y: 0, w, h });
+      else fxRectMinus({ x: 0, y: 0, w, h }, hole).forEach(push);
+      (islands || []).forEach(push);
+      const visible = fxRectMinusAll(fxRectMinusAll(pieces, noglow), inkHoles);
+      let d = '';
+      visible.forEach((r) => {
+        d += ' M' + Math.round(r.x) + ' ' + Math.round(r.y)
+          + 'H' + Math.round(r.x + r.w) + 'V' + Math.round(r.y + r.h) + 'H' + Math.round(r.x) + 'Z';
       });
+      if (!d) d = ' M0 0H' + w + 'V' + h + 'H0Z';
       return 'url("data:image/svg+xml;utf8,'
-        + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><path fill="white" fill-rule="evenodd" d="' + d + '"/></svg>')
+        + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><path fill="white" d="' + d + '"/></svg>')
         + '")';
     };
     const fxFlareSyncMask = () => {
       const layer = fxFlare.layer || document.getElementById(FX_FLARE_LAYER_ID);
       if (!layer) return;
+      /* 每 800ms 顺手做一次「主色对账」：启动时主色可能还没写进来（插件加载顺序），
+         这里补烤一次，之后主色真变了也能跟上。 */
+      try { fxFlareRetint(); } catch (error) { /* ignore */ }
       const hole = fxFlareHole();
       const islands = fxFlareIslands(hole);
+      const noglow = fxFlareNoGlow();
+      const ink = fxFlareInkHoles();
       fxFlare.islands = islands;
+      fxFlare.noglow = noglow;
+      fxFlare.ink = ink;
       const vw = Math.max(1, Math.round(window.innerWidth || 1));
       const vh = Math.max(1, Math.round(window.innerHeight || 1));
       /* key 必须带窗口尺寸：以前只按 hole 判断，窗口一变（最大化 / 改尺寸）遮罩不重画，
          而 mask-size:100% 100% 会把旧尺寸的洞按比例拉过去 ——
-         表现就是「光晕整体错位、右侧一块没有光晕」。 */
+         表现就是「光晕整体错位、右侧一块没有光晕」。
+         也要带不发光区：时间轴关掉 / 组件被拖动时扣区跟着走，遮罩得重画。 */
       const islandKey = (islands || []).map((r) => [r.x, r.y, r.w, r.h].join(',')).join(';');
-      const key = (hole ? [hole.x, hole.y, hole.w, hole.h].join(',') : 'none') + '|' + islandKey + '@' + vw + 'x' + vh;
+      const noGlowKey = (noglow || []).map((r) => [r.x, r.y, r.w, r.h].join(',')).join(';');
+      const inkKey = (ink || []).map((r) => [r.x, r.y, r.w, r.h].join(',')).join(';');
+      const key = (hole ? [hole.x, hole.y, hole.w, hole.h].join(',') : 'none') + '|' + islandKey + '|' + noGlowKey + '|' + inkKey + '@' + vw + 'x' + vh;
       if (key === fxFlare.maskKey) return;
       fxFlare.maskKey = key;
-      const url = fxFlareMaskUrl(hole, islands);
+      const url = fxFlareMaskUrl(hole, islands, noglow, ink);
       try {
         layer.style.webkitMaskImage = url;
         layer.style.maskImage = url;
@@ -386,6 +552,8 @@ window.__ModuleLoader__.load({
           mask: fxFlare.maskKey,
           hole: fxFlareHole(),
           islands: fxFlare.islands || [],
+          noglow: fxFlare.noglow || [],
+          ink: fxFlare.ink || [],
           layerRect: lr ? [Math.round(lr.left), Math.round(lr.top), Math.round(lr.width), Math.round(lr.height)] : null,
           maskSize: layer ? String(getComputedStyle(layer).maskSize || getComputedStyle(layer).webkitMaskSize || '') : '',
           composer: cr ? [Math.round(cr.left), Math.round(cr.top), Math.round(cr.width), Math.round(cr.height)] : null,
@@ -394,6 +562,11 @@ window.__ModuleLoader__.load({
           scroll: [window.scrollX, window.scrollY],
           docW: document.documentElement ? document.documentElement.scrollWidth : 0,
           corner: fxFlare.cornerStats || null,
+          accent: fxAccentRgb().hex,
+          defsAccent: (() => {
+            const d = document.getElementById(FX_FLARE_DEFS_ID);
+            return d ? d.getAttribute('data-accent') : null;
+          })(),
           degraded: fxFlare.degraded,
           sigma: fxFlare.sigma,
         };
@@ -421,13 +594,25 @@ window.__ModuleLoader__.load({
           window.removeEventListener('orientationchange', fxFlareResize);
         }
       } catch (error) { /* ignore */ }
+      try {
+        if (fxFlare.pointerHooked) {
+          fxFlare.pointerHooked = false;
+          window.removeEventListener('pointermove', fxFlare.pointerPoke);
+          fxFlare.pointerPoke = null;
+        }
+      } catch (error) { /* ignore */ }
       window.clearInterval(fxFlare.timer);
       fxFlare.timer = 0;
       window.clearTimeout(fxFlare.guard);
       fxFlare.guard = 0;
+      window.clearTimeout(fxFlare.retint);
+      fxFlare.retint = 0;
       fxFlare.layer = null;
       fxFlare.defs = null;
       fxFlare.maskKey = '';
+      fxFlare.islands = [];
+      fxFlare.noglow = [];
+      fxFlare.ink = [];
       fxFlare.on = false;
     };
     /* 性能护栏（第35棒 v2）：旧版在开灯 1.6 秒后立刻量 30 帧 —— 那时正好是启动 / 开场动画
@@ -507,7 +692,34 @@ window.__ModuleLoader__.load({
           window.addEventListener('resize', fxFlareResize);
           window.addEventListener('orientationchange', fxFlareResize);
         }
+        /* 指针移动时补一次遮罩对账（260ms 节流）：hover 会临时把按钮填成主色实心，
+           「实心高亮 + 黑字」的排除区要跟得上，否则会有最多 800ms 的字被洗。 */
+        if (!fxFlare.pointerHooked) {
+          fxFlare.pointerHooked = true;
+          fxFlare.pointerPoke = () => {
+            if (!fxFlare.on) return;
+            const now = performance.now();
+            if (now - (fxFlare.lastPoke || 0) < 260) return;
+            fxFlare.lastPoke = now;
+            try { fxFlareSyncMask(); } catch (error) { /* ignore */ }
+          };
+          window.addEventListener('pointermove', fxFlare.pointerPoke, { passive: true });
+        }
         if (!fxFlare.timer) fxFlare.timer = window.setInterval(() => { try { fxFlareSyncMask(); } catch (error) { /* ignore */ } }, 800);
+        /* 开灯后的前两秒多催几次：主色通常在视觉包之后不到一秒才写上，
+           等 800ms 那根定时器也行，但先补烤能把「刚开机一瞬是旧色」压到最短。 */
+        if (!fxFlare.retint) {
+          let tries = 0;
+          const poke = () => {
+            fxFlare.retint = 0;
+            if (!fxFlare.on) return;
+            const changed = fxFlareRetint();
+            tries += 1;
+            if (changed || tries >= 6) return;
+            fxFlare.retint = window.setTimeout(poke, 220);
+          };
+          fxFlare.retint = window.setTimeout(poke, 260);
+        }
         fxFlare.on = true;
         try { fxCornerOn(); } catch (error) { /* ignore */ }
         fxFlareStartGuard();
@@ -526,6 +738,10 @@ window.__ModuleLoader__.load({
           hole: fxFlareHole(),
           islands: (fxFlare.islands || []).length,
           islandRects: fxFlare.islands || [],
+          noglow: (fxFlare.noglow || []).length,
+          noglowRects: fxFlare.noglow || [],
+          ink: (fxFlare.ink || []).length,
+          inkRects: fxFlare.ink || [],
           win: (window.innerWidth || 0) + 'x' + (window.innerHeight || 0) + '@' + (window.devicePixelRatio || 1),
           layerRect: (() => {
             try {
@@ -546,8 +762,17 @@ window.__ModuleLoader__.load({
           cornerTargets: (fxCorner.targets || []).length,
           cornerPanes: (fxCorner.panes || []).length,
           cornerCanvas: Boolean(document.getElementById(FX_CORNER_CANVAS_ID)),
+          accent: fxAccentRgb().hex,
+          defsAccent: (() => {
+            const d = document.getElementById(FX_FLARE_DEFS_ID);
+            return d ? d.getAttribute('data-accent') : null;
+          })(),
         };
       } catch (error) { return { error: String((error && error.message) || error) }; }
+    };
+    /* 排障：手动做一次主色对账重烤（Console 用；返回 true = 这次真的换了色） */
+    window.__DSH_EXV_FLARE_RETINT__ = () => {
+      try { return fxFlareRetint(); } catch (error) { return false; }
     };
     /* 角标 / 实心态的「假实心按钮」光晕（第34棒 v5，vv：光晕要放在元素下面，别盖在元素上）：
        把「假实心方块」（角标）或「假实心矩形」（编辑态 / 高峰 / 扣款 / 用户气泡）喂给
@@ -572,7 +797,7 @@ window.__ModuleLoader__.load({
       { id: 'plate', mode: 'corner', sel: '.dsh-clock-plate, .dsh-clip-slot, .dsh-np, [data-dsh-composer], [data-composer-card]', max: 18, skipEditing: true },
       { id: 'solid', mode: 'rect', sel: '.dsh-widget.is-editing .dsh-widget-edit, .dsh-widget-status[data-peak="1"], .dsh-widget-balance[data-spending="1"]', max: 14 },
     ];
-    const fxCorner = { canvas: null, defs: null, raf: 0, refresh: 0, startTimer: 0, struct: [], targets: [], sig: '', sprites: {}, spriteOrder: [], last: 0 };
+    const fxCorner = { canvas: null, defs: null, raf: 0, refresh: 0, startTimer: 0, struct: [], targets: [], sig: '', sprites: {}, spriteOrder: [], last: 0, painted: 0, skipped: 0, errs: [] };
     const fxCornerIsSolid = (el) => {
       try {
         if (!el || !el.getAttribute) return false;
@@ -607,7 +832,11 @@ window.__ModuleLoader__.load({
         + '</filter>';
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + sw + '" height="' + sh + '" viewBox="0 0 ' + sw + ' ' + sh + '">'
         + '<defs>' + fx + '</defs>'
-        + '<rect x="' + padX + '" y="' + padY + '" width="' + Math.max(1, w) + '" height="' + Math.max(1, h) + '" fill="' + accent + '" filter="url(#f)"/>'
+        /* 源矩形填白（不是主色）：这条链先按亮度挑像素、最后才 feFlood 染主色，
+           源的颜色只参与「alpha = 0.30R+0.59G+0.11B 再 slope6/intercept-3」这一步。
+           以前填主色，青色(.69)和白(1.0)能过阈值，换成蓝鲸(#4D6BFE, .45)这类暗色卡时
+           整块源被抹平 —— 角标 / 实心态的光直接消失（换色卡才暴露的 bug，第38棒修）。 */
+        + '<rect x="' + padX + '" y="' + padY + '" width="' + Math.max(1, w) + '" height="' + Math.max(1, h) + '" fill="#FFFFFF" filter="url(#f)"/>'
         + '</svg>';
       return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     };
@@ -816,13 +1045,16 @@ window.__ModuleLoader__.load({
       if (!ctx) return;
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      fxCorner.painted = 0;
+      fxCorner.skipped = 0;
+      if (fxCorner.errs.length) fxCorner.errs.length = 0;
       const corners = [];
       const rects = [];
       fxCorner.targets.forEach((t) => { (t.mode === 'rect' ? rects : corners).push(t); });
       /* 先画实心态（整卡），再画角标，角标压在上面 */
       rects.forEach((t) => {
         const sprite = fxCornerSpriteGet(t.w + FX_CORNER_INFLATE * 2, t.h + FX_CORNER_INFLATE * 2, 'rect');
-        if (!sprite) return;
+        if (!sprite) { fxCorner.skipped += 1; return; }
         try {
           ctx.save();
           if (t.clip) {
@@ -838,7 +1070,7 @@ window.__ModuleLoader__.load({
       });
       corners.forEach((t) => {
         const sprite = fxCornerSpriteGet(t.size, t.size, 'corner');
-        if (!sprite) return;
+        if (!sprite) { fxCorner.skipped += 1; return; }
         t.corners.forEach((c) => {
           try {
             ctx.save();
@@ -846,7 +1078,8 @@ window.__ModuleLoader__.load({
             ctx.scale(c.dx, c.dy);
             ctx.drawImage(sprite.img, -sprite.padX, -sprite.padY, sprite.w + sprite.padX * 2, sprite.h + sprite.padY * 2);
             ctx.restore();
-          } catch (error) { /* ignore */ }
+            fxCorner.painted += 1;
+          } catch (error) { if (fxCorner.errs.length < 5) fxCorner.errs.push(String((error && error.message) || error)); }
         });
       });
     };
@@ -907,6 +1140,15 @@ window.__ModuleLoader__.load({
           canvasParent: c && c.parentNode ? (c.parentNode.id || c.parentNode.tagName) : null,
           sprites: sprites.length,
           spritesReady: sprites.filter((k) => fxCorner.sprites[k].ready).length,
+          /* 光型图解码状态：ready 了但 naturalWidth=0 说明这张 SVG 根本没解出来（排查「换色后角标光没了」） */
+          spriteInfo: sprites.slice(0, 6).map((k) => {
+            const s = fxCorner.sprites[k];
+            const img = s && s.img;
+            return { key: k, ready: Boolean(s && s.ready), natural: img ? [img.naturalWidth, img.naturalHeight] : null };
+          }),
+          painted: fxCorner.painted,
+          skipped: fxCorner.skipped,
+          errs: fxCorner.errs.slice(0, 5),
           clipStats: fxFlare.cornerStats || null,
         };
       } catch (error) { return { error: String((error && error.message) || error) }; }
@@ -1141,7 +1383,15 @@ window.__ModuleLoader__.load({
         const flareOn = on('halo');
 
         stage = 'overlay';
-        /* 1) 整窗覆盖层：溢光 / 颗粒 / CRT */
+        /* 1) 整窗覆盖层：溢光 / 颗粒 / CRT
+           层级（第38棒修）：这一层要压在「像素光晕层」(z 2147482901) **上面**。
+           原因是 CRT 的扫描线是暗的（每 4px 一行压 14% 黑），而光晕层的 backdrop-filter
+           采样的是它下面的画面 —— CRT 在下面时，光晕采样到的亮度被扫掉了 14%；
+           火红卡 (#FF6161, 亮度 .566) 本来只比阈值高一点点（slope6/intercept-3 → 0.396），
+           被扫下去就整片过不了阈值，光晕被「吞掉」（vv 2026-12-07 报的 wildfire+CRT）。
+           把覆盖层抬到光晕上面：光晕采样干净画面，扫描线 / 颗粒 / 溢光再盖在光晕之上，
+           物理上也更合理（胶片颗粒和 CRT 本来就该作用在最终画面，包括辉光）。 */
+        const boxCss = 'position:fixed;inset:0;pointer-events:none;z-index:2147482902;';
         let box = document.getElementById('dsh-visual-fx');
         if (!overlayOn) {
           if (box && box.parentNode) box.parentNode.removeChild(box);
@@ -1150,8 +1400,11 @@ window.__ModuleLoader__.load({
             box = document.createElement('div');
             box.id = 'dsh-visual-fx';
             box.setAttribute('data-dsh-exv-fx', '');
-            box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147482900;';
+            box.style.cssText = boxCss;
             (document.body || document.documentElement).appendChild(box);
+          } else if (box.style.cssText !== boxCss) {
+            /* 老版本建出来的盒子是 2147482900（在光晕下面），这里顺手纠正 */
+            box.style.cssText = boxCss;
           }
           if (document.body && box.parentNode === document.body && document.body.lastElementChild !== box) {
             /* 始终保持在 body 的最后一个孩子：DOM 顺序就压过所有应用容器
@@ -2186,16 +2439,34 @@ function drawBackdrop(t) {
   ctx.stroke();
   ctx.restore();
 }
-function makeCyanAtlas(img) {
+/* 主色拆成 r,g,b。开场动画里所有「以前写死的颜色」都从这里派生，
+   换主色 / 换色卡后水面、水体、文字泛光带、鲸鱼图集才会跟着走。 */
+const accentRgbParts = (hex) => {
+  const text = String(hex || accentCss() || '');
+  return [
+    parseInt(text.slice(1, 3), 16) || 0,
+    parseInt(text.slice(3, 5), 16) || 0,
+    parseInt(text.slice(5, 7), 16) || 0,
+  ];
+};
+/* 正弦水面底下的水体：主色压到 ~10% 当深色水色。
+   以前这里写死成青 (0,22,27) / (0,18,22) / (0,12,15)，换主色后水面线条跟着变了、
+   水下的水体却还是青的（vv 2026-12-07 点名的「水体固定青色」）。 */
+const waterBodyColor = (alpha) => {
+  const [r, g, b] = accentRgbParts(accentCss());
+  return 'rgba(' + Math.round(r * 0.09) + ',' + Math.round(g * 0.10) + ',' + Math.round(b * 0.11) + ',' + alpha + ')';
+};
+function makeAccentAtlas(img) {
   const off = document.createElement('canvas');
   off.width = img.width; off.height = img.height;
   const g = off.getContext('2d');
   g.drawImage(img, 0, 0);
   const data = g.getImageData(0, 0, off.width, off.height);
   const d = data.data;
+  const [ar, ag, ab] = accentRgbParts(accentCss());
   for (let i = 0; i < d.length; i += 4) {
     const a = Math.max(d[i], d[i + 1], d[i + 2]);
-    d[i] = 0; d[i + 1] = 255; d[i + 2] = 240; d[i + 3] = a;
+    d[i] = ar; d[i + 1] = ag; d[i + 2] = ab; d[i + 3] = a;
   }
   g.putImageData(data, 0, 0);
   return off;
@@ -2250,8 +2521,8 @@ buildRowGlow();
   start = performance.now();
   raf = requestAnimationFrame(frame);
 };
-/* 单色位图染色：保留 alpha，把 RGB 换成当前主色 */
-const tintToAccent = (image) => {
+/* 单色位图染色：保留 alpha，把 RGB 换成当前主色（hex 可选，默认读当前主色） */
+const tintToAccent = (image, hex) => {
   try {
     const canvas = document.createElement('canvas');
     canvas.width = image.naturalWidth || image.width || 1;
@@ -2260,21 +2531,45 @@ const tintToAccent = (image) => {
     if (!context2d || canvas.width < 2) return image;
     context2d.drawImage(image, 0, 0);
     context2d.globalCompositeOperation = 'source-in';
-    context2d.fillStyle = accentCss();
+    context2d.fillStyle = String(hex || accentCss());
     context2d.fillRect(0, 0, canvas.width, canvas.height);
     return canvas;
   } catch (error) {
     return image;
   }
 };
+/* 文字图 / 鲸鱼图集是「单色青位图」：先按当前主色染一遍，之后主色一到就重染。
+   为什么需要重染：增强包的开场动画跑在主题包前面（插件加载顺序），它开场时
+   --dsh-accent / __DSH_EXV_ACCENT__ 还没就位，只能先按出厂青染；
+   不补这一刀，文字和文字辉光就会一直停在青色（vv 看到的「文字常驻泛光是固定青」）。 */
+let textRaw = {};
+let atlasRaw = null;
+let bootTintHex = '';
+const bootAccentHex = () => String(accentCss() || '#00FFF0').toUpperCase();
+const tintBootAssets = (hex) => {
+  const target = String(hex || bootAccentHex()).toUpperCase();
+  bootTintHex = target;
+  Object.keys(textRaw).forEach((key) => {
+    try { textImgs[key] = tintToAccent(textRaw[key], target); } catch (error) { /* ignore */ }
+  });
+  if (atlasRaw) { try { atlas = makeAccentAtlas(atlasRaw); } catch (error) { /* ignore */ } }
+};
 const atlasImg = new Image();
-atlasImg.onload = () => { atlas = makeCyanAtlas(atlasImg); pending -= 1; if (pending <= 0) ready(); };
+atlasImg.onload = () => {
+  atlasRaw = atlasImg;
+  try { atlas = makeAccentAtlas(atlasImg); } catch (error) { /* ignore */ }
+  pending -= 1; if (pending <= 0) ready();
+};
 atlasImg.onerror = () => { pending -= 1; if (pending <= 0) ready(); };
 atlasImg.src = ATLAS_URL;
 for (const key of ['zh.png', 'zh-glow.png', 'en.png', 'en-glow.png']) {
   const im = new Image();
   /* 文字图是单色青的位图：source-in 只换色、保留 alpha 与辉光形状 */
-  im.onload = () => { textImgs[key] = accentCss() === '#00FFF0' ? im : tintToAccent(im); pending -= 1; if (pending <= 0) ready(); };
+  im.onload = () => {
+    textRaw[key] = im;
+    textImgs[key] = tintToAccent(im, bootAccentHex());
+    pending -= 1; if (pending <= 0) ready();
+  };
   im.onerror = () => { pending -= 1; if (pending <= 0) ready(); };
 im.src = BOOT_ART[key];
 }
@@ -2322,9 +2617,9 @@ function drawFrontWater(t) {
   ctx.lineTo(DW + 200, WATER_Y + 260);
   ctx.closePath();
   const g = ctx.createLinearGradient(0, WATER_Y, 0, WATER_Y + 230);
-  g.addColorStop(0, 'rgba(0,22,27,' + (0.95 * waterIn) + ')');
-  g.addColorStop(0.55, 'rgba(0,18,22,' + (0.82 * waterIn) + ')');
-  g.addColorStop(1, 'rgba(0,12,15,0)');
+  g.addColorStop(0, waterBodyColor(0.95 * waterIn));
+  g.addColorStop(0.55, waterBodyColor(0.82 * waterIn));
+  g.addColorStop(1, waterBodyColor(0));
   ctx.fillStyle = g;
   ctx.fill();
   ctx.restore();
@@ -2554,12 +2849,14 @@ function drawCaption(t) {
   if (t < TEXT_START - 0.3 || fade <= 0) return;
   ctx.save();
   ctx.globalAlpha = fade;
+  /* 文字背后那条常驻泛光带：以前写死成偏蓝的 (0,170,255)/(0,180,255)/(0,210,255)，
+     换主色后文字和辉光变了、这条带子还是青蓝（vv 点名的「文字部分常驻泛光固定青」）。 */
   const band = ctx.createLinearGradient(0, 0, DW, 0);
-  band.addColorStop(0, 'rgba(0,170,255,0)');
-  band.addColorStop(0.2, 'rgba(0,180,255,.05)');
-  band.addColorStop(0.5, 'rgba(0,210,255,.10)');
-  band.addColorStop(0.8, 'rgba(0,180,255,.05)');
-  band.addColorStop(1, 'rgba(0,170,255,0)');
+  band.addColorStop(0, accentRgba(0));
+  band.addColorStop(0.2, accentRgba(0.05));
+  band.addColorStop(0.5, accentRgba(0.10));
+  band.addColorStop(0.8, accentRgba(0.05));
+  band.addColorStop(1, accentRgba(0));
   ctx.fillStyle = band;
   ctx.fillRect(0, (TEXT.zh.lineY + TEXT.en.lineY) / 2 - 120, DW, 240);
   const zhLen = TEXT.zh.text.length;
@@ -2618,6 +2915,11 @@ function drawCaption(t) {
 }
 
 function render(t) {
+  /* 主色可能比开场动画晚就位（增强包比主题包先加载）：每帧对一次色，
+     变了就把文字图 / 鲸鱼图集重新染一遍 —— 不补这一刀，它们会一直停在出厂青。 */
+  try {
+    if (bootAccentHex() !== bootTintHex) tintBootAssets();
+  } catch (error) { /* ignore */ }
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
@@ -2763,6 +3065,132 @@ resize();
       };
     };
 
+    /* ---- 增强版开场动画的像素光晕（第38棒，vv 2026-12-07 定稿）------------
+       口径：**只有增强包这条开场动画带**（原版 / 本体那条不带，没有视觉包时不会出任何问题），
+       参数沿用主题那条「脏玻璃」滤镜（同一套腐蚀 / 模糊 / 权重 / σ / 染色），
+       文字也吃光晕（不挖洞）。做法就是往开场动画的宿主里再挂一层全屏 backdrop-filter，
+       叠在动画画布之上、跳过按钮之下；开场结束 / 跳过时立刻摘掉。
+
+       与主题那条唯一的差别是**亮度阈值**（vv 2026-12-07 报的「蓝鲸和红色卡看不到光晕」）：
+       主题那条是绝对阈值（亮度 >0.5 才算亮源）—— 界面里有大量高亮面板和白字兜底，没问题；
+       可开场动画整幅画都是主色，蓝鲸（亮度 .45）、红（.30~.57）这类色卡整块画面都过不了阈值，
+       一条拉丝都没有。所以开场这条改成「按主色亮度相对取阈值」：
+         t = min(0.5, max(0.18, 主色亮度 × 0.70))
+       青色(.694) → 0.486（和原来的 0.5 基本一致，观感不变）、白色(1.0) → 0.5（不变）、
+       蓝鲸(.447) → 0.313、纯红(.30) → 0.21，都能拉出丝；再深的色卡也有 0.18 兜底。 */
+    const BOOT_FLARE_DEFS_ID = 'dsh-exv-boot-flare-defs';
+    const BOOT_FLARE_FILTER_ID = 'dsh-exv-boot-flare-f';
+    const accentLumOf = (accent) => (0.30 * accent.r + 0.59 * accent.g + 0.11 * accent.b) / 255;
+    const bootHaloDefs = (accent) => {
+      const lum = accentLumOf(accent);
+      const cut = Math.min(0.5, Math.max(0.18, lum * 0.70));
+      const sigma = fxFlare.sigma;
+      const sigmaBulk = Math.round(sigma * 2.2);
+      const key = accent.hex + '|' + cut.toFixed(3) + '|' + sigma;
+      let defs = document.getElementById(BOOT_FLARE_DEFS_ID);
+      if (defs && defs.getAttribute('data-key') === key) return defs;
+      if (defs && defs.parentNode) defs.parentNode.removeChild(defs);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.id = BOOT_FLARE_DEFS_ID;
+      svg.setAttribute('data-dsh-exv-fx', '');
+      svg.setAttribute('data-key', key);
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.cssText = 'position:absolute;left:-9999px;top:0;width:0;height:0;overflow:hidden';
+      svg.innerHTML = '<filter id="' + BOOT_FLARE_FILTER_ID + '" x="-2%" y="-2%" width="104%" height="104%" color-interpolation-filters="sRGB">'
+        + '<feColorMatrix in="SourceGraphic" type="matrix" result="lum"'
+        + ' values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0.30 0.59 0.11 0 0"/>'
+        + '<feComponentTransfer in="lum" result="hot"><feFuncA type="linear" slope="6" intercept="' + (-(6 * cut)).toFixed(4) + '"/></feComponentTransfer>'
+        + '<feMorphology in="hot" operator="erode" radius="2" result="slim"/>'
+        + '<feGaussianBlur in="slim" stdDeviation="2.5" result="soft"/>'
+        + '<feGaussianBlur in="soft" stdDeviation="30" result="bulk"/>'
+        + '<feComponentTransfer in="bulk" result="wPoint"><feFuncA type="table" tableValues="1 0.95 0.8 0.55 0.3"/></feComponentTransfer>'
+        + '<feComponentTransfer in="bulk" result="wBulk"><feFuncA type="table" tableValues="0 0.05 0.2 0.45 0.7"/></feComponentTransfer>'
+        + '<feComposite in="soft" in2="wPoint" operator="arithmetic" k1="1" result="hotPoint"/>'
+        + '<feComposite in="soft" in2="wBulk" operator="arithmetic" k1="1" result="hotBulk"/>'
+        + '<feGaussianBlur in="hotPoint" stdDeviation="' + sigma + ' 0" result="streakA"/>'
+        + '<feGaussianBlur in="hotBulk" stdDeviation="' + sigmaBulk + ' 0" result="streakBraw"/>'
+        + '<feComponentTransfer in="streakBraw" result="streakB"><feFuncA type="linear" slope="0.55"/></feComponentTransfer>'
+        + '<feComposite in="streakA" in2="streakB" operator="arithmetic" k2="1" k3="1" result="streak"/>'
+        + '<feFlood flood-color="' + accent.hex + '" flood-opacity="0.8" result="tint"/>'
+        + '<feComposite in="tint" in2="streak" operator="in" result="colored"/>'
+        + '<feBlend in="SourceGraphic" in2="colored" mode="screen"/>'
+        + '</filter>';
+      (document.documentElement || document.body).appendChild(svg);
+      return svg;
+    };
+    const BOOT_HALO_ID = 'dsh-exv-boot-halo';
+    const bootHalo = { el: null, timer: 0, degraded: false };
+    const bootHaloTint = () => {
+      try {
+        if (!bootHalo.el || bootHalo.degraded) return;
+        const accent = fxAccentRgb();
+        const before = document.getElementById(BOOT_FLARE_DEFS_ID);
+        const oldKey = before ? before.getAttribute('data-key') : '';
+        const defs = bootHaloDefs(accent);
+        if (defs && defs.getAttribute('data-key') !== oldKey && bootHalo.el.parentNode) {
+          /* 滤镜内容换过之后，引用了 url(#id) 的层要重新解析一次 */
+          bootHalo.el.parentNode.appendChild(bootHalo.el);
+        }
+      } catch (error) { /* ignore */ }
+    };
+    const bootHaloOff = () => {
+      window.clearInterval(bootHalo.timer);
+      bootHalo.timer = 0;
+      try {
+        const el = document.getElementById(BOOT_HALO_ID);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      } catch (error) { /* ignore */ }
+      try {
+        const defs = document.getElementById(BOOT_FLARE_DEFS_ID);
+        if (defs && defs.parentNode) defs.parentNode.removeChild(defs);
+      } catch (error) { /* ignore */ }
+      bootHalo.el = null;
+    };
+    /* 弱机器护栏：开场动画本来就在实时渲染，再叠一层全屏 SVG 模糊滤镜可能吃不消。
+       注意开场头两秒正是启动最忙的时候（首帧、插件初始化、引导弹窗），
+       在这里量帧间隔会误判 —— 所以等 2.5 秒之后再量 30 帧，丢掉 >200ms 的异常帧，
+       中位帧间隔 > 40ms（约 25fps 以下）才摘掉光晕层，动画照常播。 */
+    const bootHaloGuard = () => {
+      const started = performance.now();
+      let last = 0;
+      const gaps = [];
+      const tick = (now) => {
+        if (!bootHalo.el || bootHalo.degraded) return;
+        if (now - started < 2500) { last = now; requestAnimationFrame(tick); return; }
+        const gap = last ? now - last : 0;
+        last = now;
+        if (gap > 0 && gap < 200) gaps.push(gap);
+        if (gaps.length < 30) { requestAnimationFrame(tick); return; }
+        const usable = gaps.slice().sort((a, b) => a - b);
+        const median = usable.length ? usable[Math.floor(usable.length / 2)] : null;
+        if (median === null || median <= 40) return;
+        bootHalo.degraded = true;
+        bootHaloOff();
+        fxLog({ t: Date.now(), ok: false, stage: 'halo-boot-perf', effects: 'halo', message: '开场动画中位帧间隔 ' + median.toFixed(1) + 'ms，已摘掉开场光晕（动画照常）' });
+      };
+      requestAnimationFrame(tick);
+    };
+    const bootHaloOn = (host) => {
+      try {
+        bootHalo.degraded = false;
+        bootHaloDefs(fxAccentRgb());
+        let el = document.getElementById(BOOT_HALO_ID);
+        if (!el) {
+          el = document.createElement('div');
+          el.id = BOOT_HALO_ID;
+          el.setAttribute('data-dsh-exv-fx', '');
+          el.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:2;background:transparent;'
+            + 'backdrop-filter:url(#' + BOOT_FLARE_FILTER_ID + ');-webkit-backdrop-filter:url(#' + BOOT_FLARE_FILTER_ID + ');';
+        }
+        (host || document.body || document.documentElement).appendChild(el);
+        bootHalo.el = el;
+        window.clearInterval(bootHalo.timer);
+        bootHalo.timer = window.setInterval(bootHaloTint, 200);
+        bootHaloGuard();
+        return el;
+      } catch (error) { return null; }
+    };
+
     const play = () => {
       if (!takeOver) return;
       if (window.__DSH_EXV_BOOT_ACTIVE__) return;
@@ -2806,6 +3234,10 @@ resize();
         renderCanvas.style.cssText = 'display:block;width:100%;height:100%;background:#000';
         host.appendChild(renderCanvas);
       }
+      /* 第38棒：增强版开场动画叠一层新版的像素级光晕（标准档、文字也吃）。
+         挂在这个宿主里面，所以只滤开场动画本身；宿主有 data-dsh-exv-boot，
+         色差那套的「整页 filter」本来就会跳过它，两层不会打架。 */
+      try { bootHaloOn(host); } catch (error) { /* ignore */ }
 
       let closed = false;
       let handle = null;
@@ -2856,6 +3288,8 @@ resize();
       const close = () => {
         if (closed) return;
         closed = true;
+        /* 开场光晕层先摘掉（它引用的是主题那条滤镜 defs，留着也没用） */
+        try { bootHaloOff(); } catch (error) { /* ignore */ }
         window.__DSH_EXV_BOOT_ACTIVE__ = false;
         teardown.forEach((fn) => { try { fn(); } catch (error) { /* ignore */ } });
         teardown.length = 0;

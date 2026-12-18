@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
        基座「其他 / 开场动画」关掉时仍然不接管；单击 / 按键 / 页面隐藏 / 16s 兜底收场。 */
     const CFG_KEY = 'dsh-exv-visual.config.v1';
     /* 在跑哪一版：Console 里敲 __DSH_EXV_VISUAL_BUILD__ 就能看到；调试缓存问题时靠它。 */
-    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-07T14:35:46.437Z";
+    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-17T15:49:52.059Z";
     const LEGACY_BOOT_KEY = 'dsh-exv-visual-boot';
     /* 开场动画渲染档位（2.6.1 起可选 2K / 4K）：渲染画布固定 16:9，
        显示时用 CSS contain 缩到窗口大小。4K = 3840×2160。 */
@@ -2973,6 +2973,112 @@ resize();
       return { skip, finish, render };
     }
 
+    /* 第49棒（vv）：开场音效生命周期接口（基座与视觉包共用；先安装的一方生效，后到的一方复用）。
+       window.__DSH_EXV_BOOT_AUDIO__（version=1）：
+         · current()：当前开场会话 { id, owner, startedAt, active } 或 null；
+         · onStart(fn) / onStop(fn)：订阅开始 / 收场；若订阅时已在播，onStart 会立即收到当前会话；
+         · bind(factory)：绑定音效提供者。开场一开始（或晚注册时立刻）调用 factory(session)；
+           它返回 { stop(reason) }、一个 stop(reason) 函数，或解析成二者的 Promise。
+           播完 finish / 点击或按键 skip / 页面隐藏 hidden / 安全超时 timeout / 渲染异常 error，
+           全部在收场第一时刻自动调用 stop(reason)，无须音效侧猜时机；解绑时以 unbind 停止。
+         · 音效回调抛错只影响那一条绑定，不影响开场与其它绑定；onStart/onStop 的异常同样隔离。
+       __begin / __end 是给开场层内部用的，消费者只用 current / onStart / onStop / bind。 */
+    const installBootAudioBridge = () => {
+      const KEY = '__DSH_EXV_BOOT_AUDIO__';
+      try {
+        const existing = window[KEY];
+        if (existing && existing.version === 1 && typeof existing.__begin === 'function') return existing;
+      } catch (error) { /* ignore */ }
+      let seq = 0;
+      let active = null;
+      const startFns = [];
+      const stopFns = [];
+      const bound = [];
+      const snapshot = (rec) => (rec ? { id: rec.id, owner: rec.owner, startedAt: rec.startedAt, active: rec.active } : null);
+      const safeCall = (fn, arg) => { try { return fn(arg); } catch (error) { return undefined; } };
+      const stopHandle = (handle, reason) => {
+        if (handle === null || handle === undefined) return;
+        if (typeof handle === 'function') { safeCall(handle, reason); return; }
+        if (typeof handle.stop === 'function') { safeCall(handle.stop, reason); }
+      };
+      const finishRecord = (rec, sessionId, reason) => {
+        if (!rec || rec.sessionId !== sessionId) return;
+        rec.sessionId = '';
+        const handle = rec.handle;
+        rec.handle = null;
+        if (handle && typeof handle.then === 'function') {
+          /* 工厂异步建音频（解码 / 加载）时也保证收场必停：等它解析出来立刻 stop。 */
+          handle.then((resolved) => stopHandle(resolved, reason), () => {});
+        } else {
+          stopHandle(handle, reason);
+        }
+      };
+      const bridge = {
+        version: 1,
+        current: () => snapshot(active),
+        onStart(fn) {
+          if (typeof fn !== 'function') return () => {};
+          startFns.push(fn);
+          if (active) safeCall(fn, Object.assign({}, snapshot(active)));
+          return () => { const i = startFns.indexOf(fn); if (i >= 0) startFns.splice(i, 1); };
+        },
+        onStop(fn) {
+          if (typeof fn !== 'function') return () => {};
+          stopFns.push(fn);
+          return () => { const i = stopFns.indexOf(fn); if (i >= 0) stopFns.splice(i, 1); };
+        },
+        bind(factory) {
+          if (typeof factory !== 'function') return () => {};
+          const rec = { factory, handle: null, sessionId: '' };
+          bound.push(rec);
+          if (active) {
+            rec.sessionId = active.id;
+            try { rec.handle = factory(Object.assign({}, snapshot(active))); } catch (error) { rec.handle = null; }
+          }
+          let removed = false;
+          return () => {
+            if (removed) return;
+            removed = true;
+            const i = bound.indexOf(rec);
+            if (i >= 0) bound.splice(i, 1);
+            if (rec.sessionId) finishRecord(rec, rec.sessionId, 'unbind');
+          };
+        },
+        __begin(owner) {
+          if (active) bridge.__end(active.id, 'superseded');
+          seq += 1;
+          const rec = { id: 'boot-audio-' + Date.now().toString(36) + '-' + seq, owner: String(owner || 'boot'), startedAt: Date.now(), active: true };
+          active = rec;
+          const info = Object.assign({}, snapshot(rec));
+          startFns.slice().forEach((fn) => safeCall(fn, Object.assign({}, info)));
+          bound.slice().forEach((item) => {
+            if (item.sessionId) return;
+            item.sessionId = rec.id;
+            let handle = null;
+            try { handle = item.factory(Object.assign({}, info)); } catch (error) { handle = null; }
+            item.handle = handle;
+          });
+          return rec.id;
+        },
+        __end(id, reason) {
+          if (!active || (id && active.id !== id)) return;
+          const rec = active;
+          rec.active = false;
+          active = null;
+          const why = reason || 'finish';
+          const now = Date.now();
+          bound.slice().forEach((item) => finishRecord(item, rec.id, why));
+          const info = Object.assign({}, snapshot(rec), { active: false, stoppedAt: now, elapsedMs: Math.max(0, now - rec.startedAt), reason: why });
+          stopFns.slice().forEach((fn) => safeCall(fn, Object.assign({}, info)));
+        },
+      };
+      try {
+        Object.defineProperty(window, KEY, { value: bridge, configurable: true, writable: false, enumerable: false });
+      } catch (error) {
+        try { window[KEY] = bridge; } catch (error2) { /* ignore */ }
+      }
+      return bridge;
+    };
 
     const VS = [
       'attribute vec2 aPos;',
@@ -3222,6 +3328,9 @@ resize();
       displayCanvas.style.cssText = 'display:block;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(100vw, calc(100vh * 16 / 9));height:auto;background:#000';
       host.appendChild(displayCanvas);
       (document.body || document.documentElement).appendChild(host);
+      /* 第49棒：视觉包开场一开始就登记音效会话，后面每条收场路径统一 __end。 */
+      const bootAudio = installBootAudioBridge();
+      const bootAudioId = bootAudio ? bootAudio.__begin('visual') : '';
 
       /* 画布尺寸固定，跟窗口大小无关；缩放交给 CSS 的 contain */
       const sizeDisplay = () => {};
@@ -3285,12 +3394,13 @@ resize();
         window.addEventListener('compositionstart', stop, true);
         timer = window.setTimeout(stop, 5 * 60 * 1000);
       };
-      const close = () => {
+      const close = (reason) => {
         if (closed) return;
         closed = true;
+        window.__DSH_EXV_BOOT_ACTIVE__ = false;
+        if (bootAudioId) bootAudio.__end(bootAudioId, typeof reason === 'string' && reason ? reason : 'finish');
         /* 开场光晕层先摘掉（它引用的是主题那条滤镜 defs，留着也没用） */
         try { bootHaloOff(); } catch (error) { /* ignore */ }
-        window.__DSH_EXV_BOOT_ACTIVE__ = false;
         teardown.forEach((fn) => { try { fn(); } catch (error) { /* ignore */ } });
         teardown.length = 0;
         try { if (handle) handle.finish(); } catch (error) { /* ignore */ }
@@ -3309,7 +3419,7 @@ resize();
       };
       const skipOnce = (event) => {
         if (event) { event.preventDefault(); event.stopPropagation(); }
-        close();
+        close('skip');
       };
       const onKeydown = (event) => {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -3319,11 +3429,11 @@ resize();
       window.addEventListener('keydown', onKeydown, true);
       teardown.push(() => window.removeEventListener('pointerdown', skipOnce, true));
       teardown.push(() => window.removeEventListener('keydown', onKeydown, true));
-      const onVisibility = () => { if (document.hidden) close(); };
+      const onVisibility = () => { if (document.hidden) close('hidden'); };
       document.addEventListener('visibilitychange', onVisibility);
       teardown.push(() => document.removeEventListener('visibilitychange', onVisibility));
       /* 不需要监听 resize：16:9 画布 + CSS contain 已经覆盖比例变化 */
-      const safety = window.setTimeout(() => close(), 16000);
+      const safety = window.setTimeout(() => close('timeout'), 16000);
       teardown.push(() => window.clearTimeout(safety));
 
       const compose = (t) => {
@@ -3338,10 +3448,10 @@ resize();
           height: renderH,
           dpr: 1,
           onFrame: compose,
-          onEnd: close,
+          onEnd: () => close('finish'),
         });
       } catch (error) {
-        close();
+        close('error');
       }
 
     };

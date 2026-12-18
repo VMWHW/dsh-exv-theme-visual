@@ -1,6 +1,6 @@
 {
   "name": "dsh-exv-theme-visual",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "type": "module",
   "description": "EXV Theme Visual: optional visual enhancement pack for the EXV cyan HUD theme. First item: real-time rendered 2K boot animation with chromatic aberration / blur post effects; later: 4K mode, extra Live2D characters, dynamic backgrounds and other visuals for machines with performance to spare.",
   "license": "MIT",
@@ -28,7 +28,7 @@
     "enhancement"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0"
   },
   "repository": {
     "type": "git",

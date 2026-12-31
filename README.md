@@ -18,7 +18,7 @@ EXV 主题的可选**视觉**增强包——为显卡有富余的机器准备极
 
 用色相 / 饱和度 / 明度三根滑条调出任意主色，接管本体那 6 张色卡；和本体一样，保存后重启 DSH 生效，整套界面、数码管、画布动效、预设缩略图与开场动画一起换色。
 
-<img width="2560" height="1396" alt="image" src="https://github.com/user-attachments/assets/21366508-7fb1-483d-a5e9-08e997813330" />
+<img width="1099" height="1153" alt="image" src="https://github.com/user-attachments/assets/17f58393-0c5d-43cf-b983-b69c8fed6090" />
 
 ### 全局实时后期特效（六盏灯）
 
@@ -43,6 +43,12 @@ EXV 主题的可选**视觉**增强包——为显卡有富余的机器准备极
 ### 动态主人物+（大肥鱼 / DeepSeek-chan）
 
 <img width="885" height="1290" alt="image" src="https://github.com/user-attachments/assets/d6eef47f-947b-478a-bf14-a481d5ed1f3c" />
+
+----
+
+<img width="621" height="364" alt="image" src="https://github.com/user-attachments/assets/8e948056-ec30-47c4-b3c1-2e4f0affaa28" />
+
+*美食特写(误)*
 
 视觉包自己的「动态主人物+」页里，可以把本体主人物换成 **大肥鱼（DeepSeek-chan）** Live2D：
 

@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
        基座「其他 / 开场动画」关掉时仍然不接管；单击 / 按键 / 页面隐藏 / 16s 兜底收场。 */
     const CFG_KEY = 'dsh-exv-visual.config.v1';
     /* 在跑哪一版：Console 里敲 __DSH_EXV_VISUAL_BUILD__ 就能看到；调试缓存问题时靠它。 */
-    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-31T10:23:22.529Z";
+    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-31T10:31:44.071Z";
     const LEGACY_BOOT_KEY = 'dsh-exv-visual-boot';
     /* 开场动画渲染档位（2.6.1 起可选 2K / 4K）：渲染画布固定 16:9，
        显示时用 CSS contain 缩到窗口大小。4K = 3840×2160。 */
@@ -57,20 +57,21 @@ window.__ModuleLoader__.load({
     const VVPLUS_BODY_ACT = { default: '默认体型', '1': '体型1', '2': '体型2' };
     /* 第59棒续（12-31，vv 归并方案）：把原本 20 盏状态灯里成组互斥的表情拆成开关 / 分段滑块，其余保留状态灯：
        手指 = 开关（管理 竖食指开/关，与「动作 → 竖手指」同一个 p.toggles.finger）
-       眼睛 = 分段 [OωO / ᗜωᗜ / ❤ω❤ / TωT / >ω<] → 无 / 屑屑眼 / 爱心眼 / 流泪 / ＞＜
+       眼睛 = 分段 [OωO / ᗜωᗜ / ❤ω❤ / TωT / >ω<] → 圈圈眼 / 屑屑眼 / 爱心眼 / 流泪 / ＞＜
+       （vv 12-31 晚补充：圈圈眼其实就是常态的 OωO，所以它归到眼睛滑块的默认项 'o'，不再单列状态灯）
        头饰 = 分段 [无 / 单片眼镜 / 黑框眼镜 / 钢盆]
-       表情 = 分段 [无 / 流冷汗 / 脸红 / 黑脸]（流冷汗：key13 在这份 moc3 里没有画面绑定，效果改用模型位置上的 DOM 汗滴）
-       保留状态灯：前倾 / 加载 / 圈圈眼 / 尾巴开关 / 胸口衣服 / 脱鞋 / 裙子切换；兔牙不要了。 */
+       表情 = 分段 [无 / 脸红 / 黑脸]（流冷汗已按 vv 要求去掉：key13 在这份 moc3 里没有画面绑定，早先看到的汗是旧脱捕动作的）
+       保留状态灯：前倾 / 加载 / 尾巴开关 / 胸口衣服 / 脱鞋 / 裙子切换；兔牙不要了。 */
     const VVPLUS_EYES = ['o', 'smug', 'heart', 'cry', 'cross'];
-    const VVPLUS_EYE_ACTS = { o: '', smug: '屑屑眼', heart: '爱心眼', cry: '流泪', cross: '＞＜' };
+    const VVPLUS_EYE_ACTS = { o: '圈圈眼', smug: '屑屑眼', heart: '爱心眼', cry: '流泪', cross: '＞＜' };
     const VVPLUS_HEADWEAR = ['none', 'monocle', 'frame', 'pot'];
     const VVPLUS_HEAD_ACTS = { none: '', monocle: '单片眼镜', frame: '黑框眼镜', pot: '钢盆' };
-    const VVPLUS_MOODS = ['none', 'cold', 'blush', 'black'];
-    const VVPLUS_MOOD_ACTS = { none: '', cold: '流冷汗', blush: '脸红', black: '黑脸' };
-    const VVPLUS_LAMP_NAMES = ['前倾', '加载', '圈圈眼', '尾巴开关', '胸口衣服', '脱鞋', '裙子切换'];
+    const VVPLUS_MOODS = ['none', 'blush', 'black'];
+    const VVPLUS_MOOD_ACTS = { none: '', blush: '脸红', black: '黑脸' };
+    const VVPLUS_LAMP_NAMES = ['前倾', '加载', '尾巴开关', '胸口衣服', '脱鞋', '裙子切换'];
     const VVPLUS_LEGACY_EYE = { '屑屑眼': 'smug', '爱心眼': 'heart', '流泪': 'cry', '＞＜': 'cross' };
     const VVPLUS_LEGACY_HEAD = { '单片眼镜': 'monocle', '黑框眼镜': 'frame', '钢盆': 'pot' };
-    const VVPLUS_LEGACY_MOOD = { '流冷汗': 'cold', '脸红': 'blush', '黑脸': 'black' };
+    const VVPLUS_LEGACY_MOOD = { '脸红': 'blush', '黑脸': 'black' };
     const vvplusNum = (value, def, lo, hi) => {
       const n = Number(value);
       return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : def;
@@ -2179,7 +2180,7 @@ window.__ModuleLoader__.load({
       token: 0, eyeX: 0, eyeY: 0, focusX: 0, focusY: 0, eyeEnabled: true,
       expressionActs: [], applied: {}, idleTimer: 0, expressionNames: '', toggles: {}, held: {}, playSeq: 0, settle: null,
       thinking: false, thinkAct: null, modelBlob: null, bootWaitRetry: 0,
-      fingerBusy: false, coldSweat: false,
+      fingerBusy: false,
     };
     const vvplusResolution = (cfg) => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -2535,9 +2536,6 @@ window.__ModuleLoader__.load({
       if (old && old.parentNode) { try { old.parentNode.removeChild(old); } catch (error) { /* ignore */ } }
       const oldLoader = document.getElementById('dsh-exv-vvplus-loading');
       if (oldLoader && oldLoader.parentNode) { try { oldLoader.parentNode.removeChild(oldLoader); } catch (error) { /* ignore */ } }
-      const oldSweat = document.getElementById('dsh-exv-vvplus-sweat');
-      if (oldSweat && oldSweat.parentNode) { try { oldSweat.parentNode.removeChild(oldSweat); } catch (error) { /* ignore */ } }
-      p.coldSweat = false;
     };
     const vvplusExp = (label) => (VVPLUS.expressions || []).find((e) => e.label === label) || null;
     /* 第59棒续（12-31）：表情 = 体型 act + 保留的状态灯 + 眼睛/头饰/表情三个分段 + 手指（运行时 toggle）。
@@ -2559,8 +2557,8 @@ window.__ModuleLoader__.load({
         (VVPLUS.expressions || []).forEach((e) => {
           if (VVPLUS_LAMP_NAMES.indexOf(e.label) >= 0 && names.indexOf(e.label) >= 0) acts.push(e);
         });
-        /* 眼睛分段：选了非 OωO 的选项时，先把整组眼睛参数清零（盖过「圈圈眼」状态灯），再写所选表情 */
-        if (cfg.vvPlusEyes !== 'o' && VVPLUS_EYE_ACTS[cfg.vvPlusEyes]) {
+        /* 眼睛分段：每个选项（含默认 OωO=圈圈眼）先把整组眼睛参数 key2~key6 清零，再写所选表情，互不残留 */
+        if (VVPLUS_EYE_ACTS[cfg.vvPlusEyes]) {
           acts.push({ label: '__eyes_clear', params: [{ id: 'key2', value: 0 }, { id: 'key3', value: 0 }, { id: 'key4', value: 0 }, { id: 'key5', value: 0 }, { id: 'key6', value: 0 }] });
           const eyeExp = vvplusExp(VVPLUS_EYE_ACTS[cfg.vvPlusEyes]);
           if (eyeExp) acts.push(eyeExp);
@@ -2591,9 +2589,6 @@ window.__ModuleLoader__.load({
         p.fingerBusy = true;
         try { vvplusPlay('finger'); } catch (error) { /* ignore */ } finally { p.fingerBusy = false; }
       }
-      /* 流冷汗：key13 在这份 moc3 里没有任何画面绑定（原始渲染 key13=1 逐像素 0 变化），效果用模型位置上的 DOM 汗滴补上 */
-      p.coldSweat = cfg.vvPlusModel === VVPLUS.id && cfg.vvPlusMood === 'cold';
-      vvplusSweatSync();
       if (p.app && p.app.ticker) { try { p.app.ticker.maxFPS = cfg.vvPlusFps || 60; } catch (error) { /* ignore */ } }
     };
     const vvplusPixi = () => {
@@ -2711,70 +2706,6 @@ window.__ModuleLoader__.load({
         vvplusLoaderPlace();
       } catch (error) { /* ignore */ }
     };
-    /* 第59棒续（12-31）：表情滑块「流冷汗」的画面效果。
-       模型自带 Exp3「流冷汗」只写 key13=1，但这份 moc3 里 key13（以及 SweatBurst1~6 / Sweat1~2）设为极值逐像素对比都是 0 变化
-       （原始渲染、不经过我们运行时也一样）——它没有绑定任何绘制；原本 vv 看到过的「冒汗」其实是第58棒早期还在循环的 IDLE/脱捕动作里
-       的冒汗 / 落泪曲线，后来换成程序化待机时一起没了。所以这里在模型位置右太阳穴 / 脸颊旁画一颗淡青白色汗滴（DOM/SVG，挂在
-       #dsh-parallax 直接子级 z-index 41，和加载转圈同一套坐标系、跟模型缩放 / 偏移 / 体型一起动；选中「无 / 脸红 / 黑脸」即隐藏）。 */
-    const VVPLUS_SWEAT_SVG = '<svg viewBox="0 0 44 72" fill="none" xmlns="http://www.w3.org/2000/svg">'
-      + '<defs><linearGradient id="dshVvSweatG" x1="22" y1="2" x2="22" y2="70" gradientUnits="userSpaceOnUse">'
-      + '<stop offset="0" stop-color="#ffffff" stop-opacity="0.96"/><stop offset="0.45" stop-color="#c9f2ff" stop-opacity="0.93"/><stop offset="1" stop-color="#7fd8ff" stop-opacity="0.86"/>'
-      + '</linearGradient></defs>'
-      + '<path d="M22 2 C22 2 4 30 4 47 a18 18 0 0 0 36 0 C40 30 22 2 22 2 Z" fill="url(#dshVvSweatG)" stroke="rgba(255,255,255,0.88)" stroke-width="1.6"/>'
-      + '<ellipse cx="15" cy="49" rx="3.6" ry="6.4" fill="#ffffff" fill-opacity="0.78" transform="rotate(-18 15 49)"/>'
-      + '<circle cx="29" cy="56" r="2.2" fill="#ffffff" fill-opacity="0.6"/>'
-      + '</svg>';
-    const vvplusSweatPlace = () => {
-      const el = document.getElementById('dsh-exv-vvplus-sweat');
-      if (!el) return;
-      try {
-        const p = vvplus;
-        const width = window.innerWidth;
-        const height = window.innerHeight;
-        const cfg = readConfig();
-        const scale = vvplusNum(cfg.vvPlusScale, VVPLUS_DEF.scale, 20, 400);
-        const x = vvplusNum(cfg.vvPlusX, VVPLUS_DEF.x, -100, 100);
-        const y = vvplusNum(cfg.vvPlusY, VVPLUS_DEF.y, -100, 150);
-        const iw = (p.model && p.model.internalModel && p.model.internalModel.width) || VVPLUS_SIZE.w;
-        const ih = (p.model && p.model.internalModel && p.model.internalModel.height) || VVPLUS_SIZE.h;
-        const base = Math.min((height * 0.94) / ih, (width * 0.96) / iw);
-        const modelW = iw * base * (scale / 100);
-        const modelH = ih * base * (scale / 100);
-        const cx = width / 2 + (x / 100) * width;
-        const baselineY = height * 1.2 + (y / 100) * height;
-        const top = baselineY - modelH;
-        const left = cx - modelW / 2;
-        const w = Math.max(22, modelW * 0.105);
-        el.style.width = Math.round(w) + 'px';
-        el.style.height = Math.round(w * 72 / 44) + 'px';
-        el.style.left = Math.round(left + modelW * 0.690 - w / 2) + 'px';
-        el.style.top = Math.round(top + modelH * 0.185) + 'px';
-      } catch (error) { /* ignore */ }
-    };
-    const vvplusSweatHide = () => {
-      const el = document.getElementById('dsh-exv-vvplus-sweat');
-      if (el) el.style.display = 'none';
-    };
-    const vvplusSweatSync = () => {
-      try {
-        const p = vvplus;
-        if (!p.coldSweat || !p.loaded || !p.model) { vvplusSweatHide(); return; }
-        const host = document.getElementById('dsh-parallax');
-        if (!host) return;
-        let el = document.getElementById('dsh-exv-vvplus-sweat');
-        if (!el || el.parentNode !== host) {
-          if (el && el.parentNode) { try { el.parentNode.removeChild(el); } catch (error) { /* ignore */ } }
-          el = document.createElement('div');
-          el.id = 'dsh-exv-vvplus-sweat';
-          el.setAttribute('aria-hidden', 'true');
-          el.style.cssText = 'position:absolute;z-index:41;pointer-events:none;display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.35));';
-          el.innerHTML = VVPLUS_SWEAT_SVG;
-          host.appendChild(el);
-        }
-        el.style.display = 'block';
-        vvplusSweatPlace();
-      } catch (error) { /* ignore */ }
-    };
     const vvplusLoad = () => {
       const p = vvplus;
       if (p.loading || p.loaded) return;
@@ -2868,8 +2799,6 @@ window.__ModuleLoader__.load({
           p.modelBlob = null;
           if (p.bootWaitRetry) { try { window.clearTimeout(p.bootWaitRetry); } catch (error) { /* ignore */ } p.bootWaitRetry = 0; }
           vvplusLoaderHide();
-          p.coldSweat = false;
-          vvplusSweatHide();
           const oldCanvas = document.getElementById('dsh-exv-vvplus-canvas');
           if (oldCanvas) oldCanvas.style.display = 'none';
           if (p.failed && !p.model && !p.loading) p.failed = false;
@@ -2923,7 +2852,7 @@ window.__ModuleLoader__.load({
       vvplus.thinking = on;
       if (!on) vvplusResetActParams((VVPLUS.expressions || []).find((e) => e.label === '加载') || null);
     });
-    window.addEventListener('resize', () => { try { vvplusLayout(); vvplusLoaderPlace(); vvplusSweatPlace(); } catch (error) { /* ignore */ } });
+    window.addEventListener('resize', () => { try { vvplusLayout(); vvplusLoaderPlace(); } catch (error) { /* ignore */ } });
     document.addEventListener('visibilitychange', () => {
       try {
         if (document.hidden) vvplusStop();
@@ -2995,7 +2924,7 @@ window.__ModuleLoader__.load({
       rows.push({ type: 'switch', key: 'vvPlusFinger', label: '手指', live: true, hidden });
       rows.push({ type: 'segmented', key: 'vvPlusEyes', label: '眼睛', live: true, hidden, options: [{ id: 'o', label: 'OωO' }, { id: 'smug', label: 'ᗜωᗜ' }, { id: 'heart', label: '❤ω❤' }, { id: 'cry', label: 'TωT' }, { id: 'cross', label: '>ω<' }] });
       rows.push({ type: 'segmented', key: 'vvPlusHeadwear', label: '头饰', live: true, hidden, options: [{ id: 'none', label: '无' }, { id: 'monocle', label: '单片眼镜' }, { id: 'frame', label: '黑框眼镜' }, { id: 'pot', label: '钢盆' }] });
-      rows.push({ type: 'segmented', key: 'vvPlusMood', label: '表情', live: true, hidden, options: [{ id: 'none', label: '无' }, { id: 'cold', label: '流冷汗' }, { id: 'blush', label: '脸红' }, { id: 'black', label: '黑脸' }] });
+      rows.push({ type: 'segmented', key: 'vvPlusMood', label: '表情', live: true, hidden, options: [{ id: 'none', label: '无' }, { id: 'blush', label: '脸红' }, { id: 'black', label: '黑脸' }] });
       rows.push({ type: 'lamps', key: 'vvPlusExpressions', label: '状态灯', live: true, hidden, options: VVPLUS_LAMP_NAMES.map((name) => ({ id: name, label: name })) });
       rows.push({ type: 'group', text: '动态性能', hidden });
       rows.push({ type: 'segmented', key: 'vvPlusFps', label: '动态帧率', live: true, hidden, options: [{ id: '30', label: '30' }, { id: '60', label: '60' }, { id: '90', label: '90' }, { id: '120', label: '120' }] });

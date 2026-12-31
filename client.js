@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
        基座「其他 / 开场动画」关掉时仍然不接管；单击 / 按键 / 页面隐藏 / 16s 兜底收场。 */
     const CFG_KEY = 'dsh-exv-visual.config.v1';
     /* 在跑哪一版：Console 里敲 __DSH_EXV_VISUAL_BUILD__ 就能看到；调试缓存问题时靠它。 */
-    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-31T10:37:07.986Z";
+    window.__DSH_EXV_VISUAL_BUILD__ = "2026-12-31T13:08:55.329Z";
     const LEGACY_BOOT_KEY = 'dsh-exv-visual-boot';
     /* 开场动画渲染档位（2.6.1 起可选 2K / 4K）：渲染画布固定 16:9，
        显示时用 CSS contain 缩到窗口大小。4K = 3840×2160。 */
@@ -1667,6 +1667,19 @@ window.__ModuleLoader__.load({
       if (!store || typeof store.patch !== 'function') return;
       try { store.patch({ theme: { accent: cfg.palette ? paletteHex(cfg) : '#00FFF0' } }); } catch (error) { /* ignore */ }
     };
+    /* 第60棒（vv 2026-12-31）：大肥鱼接管本体主人物时，把本体主人物自动设为「无」。
+       本体主人物若是动态 Live2D，切到大肥鱼会让模型退回到最初接入时的旧样子并出现显示问题；
+       先在本体主题 store 里把 vv.mode 写成 none（照常落盘、通知 parallax 卸载本体 Live2D），
+       大肥鱼就用干净的生态位加载。只在「当前选着大肥鱼且本体不是无」时写一次，幂等；
+       切回「跟随本体」时本体保持无，由使用者自己再选主人物。 */
+    const releaseBaseVvForBigFish = () => {
+      const store = baseStore();
+      if (!store || typeof store.get !== 'function' || typeof store.patch !== 'function') return;
+      let base = null;
+      try { base = store.get(); } catch (error) { return; }
+      if (!base || !base.vv || base.vv.mode === 'none') return;
+      try { store.patch({ vv: { mode: 'none' } }); } catch (error) { /* ignore */ }
+    };
 
     const bootOn = () => readConfig().boot !== false;
     const baseBootOn = () => {
@@ -2807,6 +2820,8 @@ window.__ModuleLoader__.load({
           if (p.failed && !p.model && !p.loading) p.failed = false;
           return;
         }
+        /* 第60棒：选着大肥鱼就把本体主人物自动置无，避免本体动态 Live2D 与大肥鱼同时占用主人物生态位 */
+        releaseBaseVvForBigFish();
         /* 只要选着大肥鱼就提前把模型字节取回来（开场动画期间也做；只缓冲不解析），开场一结束直接解析 / 建模 */
         if (!p.model && !p.loading && !p.failed) { try { vvplusPrefetchModel(); } catch (error) { /* ignore */ } }
         const canvas = vvplusEnsureLayer();
